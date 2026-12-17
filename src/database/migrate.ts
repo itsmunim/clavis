@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { buildPostgresUrl } from '../common/config/database-url.js';
 import { createDataSource } from './data-source-options.js';
 
 const command = process.argv[2];
@@ -7,9 +8,11 @@ if (command !== 'up' && command !== 'revert') {
   process.exit(1);
 }
 
-const url = process.env.DATABASE_URL;
-if (!url) {
-  console.error('DATABASE_URL is required to run database migrations');
+let url: string;
+try {
+  url = buildPostgresUrl(process.env);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : 'Invalid database configuration');
   process.exit(1);
 }
 

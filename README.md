@@ -64,13 +64,25 @@ export AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret"
 export GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key"
 ```
 
-Required:
+Required database configuration is either:
 
-| Variable | Purpose |
-| --- | --- |
-| `DATABASE_URL` | PostgreSQL connection URL |
-| `PLATFORM_ROOT_KEY_FILE` | 32-byte platform root key, base64/hex/raw |
-| `AUTH_JWT_SECRET_FILE` | HS256 signing secret |
+- `DATABASE_URL`, or
+- `DATABASE_HOST`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, and
+  `DATABASE_DBNAME`.
+
+`DATABASE_URL` takes precedence when both forms are present.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | unset | PostgreSQL connection URL; alternative to discrete vars |
+| `DATABASE_HOST` | unset | PostgreSQL host when not using `DATABASE_URL` |
+| `DATABASE_PORT` | `5432` | PostgreSQL port |
+| `DATABASE_USERNAME` | unset | PostgreSQL user |
+| `DATABASE_PASSWORD` | unset | PostgreSQL password |
+| `DATABASE_DBNAME` | unset | PostgreSQL database |
+| `DATABASE_SSL` | `false` | Enable PostgreSQL TLS |
+| `PLATFORM_ROOT_KEY_FILE` | required | 32-byte platform root key, base64/hex/raw |
+| `AUTH_JWT_SECRET_FILE` | required | HS256 signing secret |
 
 Common optional settings:
 
@@ -78,7 +90,7 @@ Common optional settings:
 | --- | --- | --- |
 | `ROLE` | `all` | `all`, `api`, or `worker` |
 | `PORT` | `3000` | HTTP port |
-| `DATABASE_SSL` | `false` | Enable PostgreSQL TLS |
+| `DATABASE_POOL_MAX` | `20` | PostgreSQL pool size per process |
 | `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` | unset | 32-byte key for Git credentials; required to create destinations |
 | `RATE_LIMIT_ENABLED` | `true` | Per-process fixed-window limit |
 | `OUTBOX_POLL_INTERVAL_MS` | `1000` | Git sync worker poll interval |
@@ -100,6 +112,102 @@ GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key" 
 ```
 
 Open `http://localhost:3000/docs` to try the API.
+
+## Run the published image
+
+Images are built and pushed to GitHub Container Registry by the CI workflow in
+this repository:
+
+```sh
+docker pull ghcr.io/itsmunim/clavis:latest
+```
+
+If the package is private, make it public once under the repository's package
+settings on GitHub, or authenticate with `docker login ghcr.io`.
+
+### Releases
+
+Releases are created from the single CI workflow:
+
+1. Open **Actions → CI → Run workflow**.
+2. Select `main` and choose `patch`, `minor`, or `major`.
+3. The workflow reads the latest GitHub release tag, calculates the next
+   semantic version, pushes the image, and creates the GitHub release.
+
+The image is tagged with the full version, major/minor, major, and `latest`, for
+example `1.2.3`, `1.2`, `1`, and `latest`. The GitHub release tag is `v1.2.3`.
+The workflow does not run `git push --tags`; the release tag is created through
+the GitHub Releases API. The next release starts from the latest GitHub release,
+not from `package.json`.
+
+Generate the three key files once:
+
+```sh
+mkdir -p secrets
+./scripts/generate-root-key.sh
+```
+
+The examples below run as the host user so the container can read the mounted
+key files. They use the discrete PostgreSQL variables; replace
+`DATABASE_URL=...` instead if you prefer a connection URL.
+
+### One API and three workers on the same database
+
+```sh
+docker network create clavis 2>/dev/null || true
+
+docker run -d --name clavis-db --network clavis \
+  -e POSTGRES_USER=clavis \
+  -e POSTGRES_PASSWORD=replace-me \
+  -e POSTGRES_DB=clavis \
+  -v clavis-pgdata:/var/lib/postgresql/data \
+  postgres:16-alpine
+
+docker run --rm --network clavis \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/secrets:/run/secrets:ro" \
+  -e DATABASE_HOST=clavis-db \
+  -e DATABASE_USERNAME=clavis \
+  -e DATABASE_PASSWORD=replace-me \
+  -e DATABASE_DBNAME=clavis \
+  ghcr.io/itsmunim/clavis:latest \
+  node dist/database/migrate.js up
+
+docker run -d --name clavis-api --network clavis -p 3000:3000 \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/secrets:/run/secrets:ro" \
+  -e ROLE=api \
+  -e DATABASE_HOST=clavis-db \
+  -e DATABASE_USERNAME=clavis \
+  -e DATABASE_PASSWORD=replace-me \
+  -e DATABASE_DBNAME=clavis \
+  -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
+  -e AUTH_JWT_SECRET_FILE=/run/secrets/auth-jwt-secret \
+  -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
+  ghcr.io/itsmunim/clavis:latest
+
+for i in 1 2 3; do
+  docker run -d --name "clavis-worker-$i" --network clavis \
+    --user "$(id -u):$(id -g)" \
+    -v "$PWD/secrets:/run/secrets:ro" \
+    -e ROLE=worker \
+    -e DATABASE_HOST=clavis-db \
+    -e DATABASE_USERNAME=clavis \
+    -e DATABASE_PASSWORD=replace-me \
+    -e DATABASE_DBNAME=clavis \
+    -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
+    -e AUTH_JWT_SECRET_FILE=/run/secrets/auth-jwt-secret \
+    -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
+    -e WORKER_CONCURRENCY=10 \
+    -e OUTBOX_POLL_INTERVAL_MS=500 \
+    ghcr.io/itsmunim/clavis:latest
+done
+```
+
+All four service containers point at the same PostgreSQL database. Tenant Git
+destinations and `syncLocation` values are stored in that database, so every
+worker claims from the same outbox and projects to the same configured Git
+locations. Scale workers horizontally by adding more `ROLE=worker` containers.
 
 ## Authentication
 

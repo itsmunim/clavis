@@ -1,8 +1,8 @@
 allowBuilds:
+  '@parcel/watcher': false
+  '@scarf/scarf': false
   '@swc/core': true
+  cpu-features: false
   esbuild: true
-ignoredBuiltDependencies:
-  - '@parcel/watcher'
-  - cpu-features
-  - protobufjs
-  - ssh2
+  protobufjs: false
+  ssh2: false

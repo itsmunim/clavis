@@ -33,17 +33,40 @@ describe('validateEnv', () => {
     expect(env.LOG_LEVEL).toBe('debug');
   });
 
-  it('requires DATABASE_URL for every role', () => {
+  it('accepts discrete database connection variables', () => {
+    const env = validateEnv({
+      ...baseEnv,
+      DATABASE_URL: undefined,
+      DATABASE_HOST: 'postgres.internal',
+      DATABASE_PORT: '6543',
+      DATABASE_USERNAME: 'clavis',
+      DATABASE_PASSWORD: 'p@ss word',
+      DATABASE_DBNAME: 'clavis',
+    });
+    expect(env.DATABASE_URL).toBe(
+      'postgresql://clavis:p%40ss%20word@postgres.internal:6543/clavis',
+    );
+  });
+
+  it('requires DATABASE_URL or the discrete database variables', () => {
     expect(() =>
       validateEnv({
         PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
         AUTH_JWT_SECRET_FILE: '/run/secrets/auth-jwt-secret',
       }),
     ).toThrow(/DATABASE_URL/);
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        DATABASE_URL: undefined,
+        DATABASE_HOST: 'postgres.internal',
+        DATABASE_USERNAME: 'clavis',
+      }),
+    ).toThrow(/DATABASE_DBNAME/);
   });
 
   it('fails closed when required values are missing or invalid', () => {
-    expect(() => validateEnv({})).toThrow(/DATABASE_URL/);
+    expect(() => validateEnv({})).toThrow(/PLATFORM_ROOT_KEY_FILE/);
     expect(() => validateEnv({ ...baseEnv, PLATFORM_ROOT_KEY_FILE: '' })).toThrow(
       /PLATFORM_ROOT_KEY_FILE/,
     );
