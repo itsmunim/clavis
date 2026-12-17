@@ -1,0 +1,70 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: clavis
+      POSTGRES_PASSWORD: replace-me
+      POSTGRES_DB: clavis
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U clavis -d clavis']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build: .
+    command: ['node', 'dist/database/migrate.js', 'up']
+    environment:
+      DATABASE_URL: postgresql://clavis:replace-me@db:5432/clavis
+      DATABASE_SSL: 'false'
+      KEY_PROVIDER: local-wrapped
+      PLATFORM_ROOT_KEY_FILE: /run/secrets/platform_root_key
+      AUTH_JWT_SECRET_FILE: /run/secrets/auth_jwt_secret
+    secrets:
+      - platform_root_key
+      - auth_jwt_secret
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build: .
+    ports:
+      - '3000:3000'
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      ROLE: all
+      DATABASE_URL: postgresql://clavis:replace-me@db:5432/clavis
+      DATABASE_SSL: 'false'
+      DATABASE_POOL_MAX: 20
+      KEY_PROVIDER: local-wrapped
+      PLATFORM_ROOT_KEY_FILE: /run/secrets/platform_root_key
+      AUTH_JWT_SECRET_FILE: /run/secrets/auth_jwt_secret
+      OUTBOX_POLL_INTERVAL_MS: 1000
+      OUTBOX_BATCH_SIZE: 50
+      WORKER_CONCURRENCY: 10
+      ROTATION_BATCH_SIZE: 100
+      ROTATION_MAX_ATTEMPTS: 10
+      LOG_LEVEL: info
+    secrets:
+      - platform_root_key
+      - auth_jwt_secret
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+secrets:
+  platform_root_key:
+    file: ./secrets/platform-root-key
+  auth_jwt_secret:
+    file: ./secrets/auth-jwt-secret
+
+volumes:
+  pgdata:
