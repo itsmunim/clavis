@@ -1,10 +1,13 @@
 import 'reflect-metadata';
+import 'dotenv/config';
 import { RequestMethod, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger } from 'nestjs-pino';
+import { SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module.js';
 import { AppConfigService } from './common/config/app-config.service.js';
+import { buildOpenApiDocument } from './openapi/openapi.document.js';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
@@ -25,6 +28,11 @@ async function bootstrap(): Promise<void> {
       transform: true,
     }),
   );
+
+  SwaggerModule.setup('docs', app, buildOpenApiDocument(), {
+    customSiteTitle: 'Clavis API',
+    swaggerOptions: { persistAuthorization: true },
+  });
 
   const config = app.get(AppConfigService);
   await app.listen(config.port);

@@ -23,6 +23,7 @@ import { hashRequest } from '../idempotency/request-hash.js';
 import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { KEY_ENCRYPTION_PROVIDER } from '../key-management/key-provider.constants.js';
 import { KeyEncryptionProvider } from '../key-management/providers/key-encryption-provider.interface.js';
+import { OutboxService } from '../outbox/outbox.service.js';
 import { TenantKeyVersionRepository } from '../key-management/tenant-key-version.repository.js';
 import { CreateTenantDto } from './dto/create-tenant.dto.js';
 import { UpdateTenantDto } from './dto/update-tenant.dto.js';
@@ -45,6 +46,7 @@ export class TenantsService {
     private readonly access: TenantAccessService,
     private readonly idempotency: IdempotencyService,
     private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
     @Inject(KEY_ENCRYPTION_PROVIDER)
     private readonly keyProvider: KeyEncryptionProvider,
   ) {}
@@ -102,6 +104,14 @@ export class TenantsService {
             },
             manager,
           );
+
+          await this.outbox.enqueue(manager, {
+            aggregateType: 'tenant',
+            aggregateId: tenantId,
+            tenantId,
+            eventType: 'TENANT_CREATED',
+            payload: { tenantId, change: 'created', activeKekVersion: 1 },
+          });
 
           await this.audit.record(
             {
@@ -196,6 +206,16 @@ export class TenantsService {
             { name, metadata, syncLocation, status, updatedAt: now },
             manager,
           );
+
+          if (changedFields.length > 0) {
+            await this.outbox.enqueue(manager, {
+              aggregateType: 'tenant',
+              aggregateId: tenantId,
+              tenantId,
+              eventType: 'TENANT_UPDATED',
+              payload: { tenantId, change: 'updated', changedFields },
+            });
+          }
 
           await this.audit.record(
             {

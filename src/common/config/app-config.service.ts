@@ -40,10 +40,6 @@ export class AppConfigService {
     return this.get('DATABASE_POOL_MAX');
   }
 
-  get keyProvider(): 'local-wrapped' {
-    return this.get('KEY_PROVIDER');
-  }
-
   get platformRootKeyFile(): string {
     return this.get('PLATFORM_ROOT_KEY_FILE');
   }
@@ -60,12 +56,32 @@ export class AppConfigService {
     return this.config.get<string>('AUTH_JWT_AUDIENCE');
   }
 
+  get rateLimitEnabled(): boolean {
+    return this.config.get<boolean>('RATE_LIMIT_ENABLED') ?? true;
+  }
+
+  get rateLimitWindowSeconds(): number {
+    return this.config.get<number>('RATE_LIMIT_WINDOW_SECONDS') ?? 60;
+  }
+
+  get rateLimitMaxRequests(): number {
+    return this.config.get<number>('RATE_LIMIT_MAX_REQUESTS') ?? 600;
+  }
+
+  get gitCredentialEncryptionKeyFile(): string | undefined {
+    return this.config.get<string>('GIT_CREDENTIAL_ENCRYPTION_KEY_FILE');
+  }
+
   get outboxPollIntervalMs(): number {
     return this.get('OUTBOX_POLL_INTERVAL_MS');
   }
 
   get outboxBatchSize(): number {
     return this.get('OUTBOX_BATCH_SIZE');
+  }
+
+  get outboxMaxAttempts(): number {
+    return this.get('OUTBOX_MAX_ATTEMPTS');
   }
 
   get workerConcurrency(): number {

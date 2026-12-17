@@ -1,0 +1,959 @@
+import type { OpenAPIObject } from '@nestjs/swagger';
+
+const errorResponse = {
+  description: 'Error response',
+  content: {
+    'application/json': {
+      schema: { $ref: '#/components/schemas/Error' },
+    },
+  },
+};
+
+const uuidParameter = (name: string, description: string) => ({
+  name,
+  in: 'path',
+  required: true,
+  description,
+  schema: { type: 'string', format: 'uuid' },
+});
+
+const idempotencyHeader = {
+  name: 'Idempotency-Key',
+  in: 'header',
+  required: true,
+  description: 'Client-generated key that makes retries safe.',
+  schema: { type: 'string', minLength: 1, maxLength: 255 },
+};
+
+const ifMatchHeader = {
+  name: 'If-Match',
+  in: 'header',
+  required: false,
+  description: 'Expected current row version. Strongly recommended for updates.',
+  schema: { type: 'integer', minimum: 1 },
+};
+
+const jsonBody = (schema: Record<string, unknown>, example?: unknown) => ({
+  required: true,
+  content: {
+    'application/json': {
+      schema,
+      ...(example === undefined ? {} : { example }),
+    },
+  },
+});
+
+const jsonResponse = (description: string, schema: Record<string, unknown>, example?: unknown) => ({
+  description,
+  content: {
+    'application/json': {
+      schema,
+      ...(example === undefined ? {} : { example }),
+    },
+  },
+});
+
+export function buildOpenApiDocument(): OpenAPIObject {
+  const document = {
+    openapi: '3.0.3',
+    info: {
+      title: 'Clavis API',
+      version: '0.1.0',
+      description:
+        'Simple, envelope-encrypted, multi-tenant secret manager. ' +
+        'Secrets are stored encrypted in PostgreSQL, optionally projected to Git, and rendered as Kubernetes Secrets.',
+    },
+    servers: [{ url: '/', description: 'Current Clavis deployment' }],
+    tags: [
+      { name: 'Tenants' },
+      { name: 'Secret groups' },
+      { name: 'Rendering' },
+      { name: 'Key rotation' },
+      { name: 'Git destinations' },
+      { name: 'Operations' },
+    ],
+    security: [{ bearerAuth: [] }],
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+          description:
+            'HS256 JWT signed with AUTH_JWT_SECRET_FILE. Claims: sub, scopes[], tenants[].',
+        },
+      },
+      parameters: {
+        TenantId: uuidParameter('tenantId', 'Tenant UUID'),
+        SecretGroupId: uuidParameter('secretGroupId', 'Secret group UUID'),
+        DestinationId: uuidParameter('destinationId', 'Git destination UUID'),
+        JobId: uuidParameter('jobId', 'Rewrap job UUID'),
+        KeyVersion: {
+          name: 'version',
+          in: 'path',
+          required: true,
+          description: 'Tenant KEK version',
+          schema: { type: 'integer', minimum: 1 },
+        },
+        IdempotencyKey: idempotencyHeader,
+        IfMatch: ifMatchHeader,
+      },
+      schemas: {
+        Error: {
+          type: 'object',
+          required: ['statusCode', 'message'],
+          properties: {
+            statusCode: { type: 'integer' },
+            message: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+            error: { type: 'string' },
+            requestId: { type: 'string', nullable: true },
+          },
+        },
+        TenantCreate: {
+          type: 'object',
+          required: ['name'],
+          properties: {
+            name: { type: 'string', example: 'acme' },
+            metadata: { type: 'object', additionalProperties: true, example: { environment: 'prod' } },
+            syncLocation: {
+              type: 'string',
+              description: 'Directory for this tenant inside the Git destination. Defaults to tenants/{{tenant.id}}.',
+              example: 'tenants/{{tenant.id}}',
+            },
+          },
+        },
+        TenantUpdate: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            metadata: { type: 'object', additionalProperties: true },
+            syncLocation: { type: 'string' },
+            status: { type: 'string', enum: ['ACTIVE', 'SUSPENDED'] },
+          },
+        },
+        Tenant: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            name: { type: 'string' },
+            status: { type: 'string', enum: ['ACTIVE', 'SUSPENDED', 'DELETING', 'DELETED'] },
+            activeKekVersion: { type: 'integer' },
+            syncLocation: { type: 'string' },
+            metadata: { type: 'object', additionalProperties: true },
+            createdAt: { type: 'string', format: 'date-time' },
+            updatedAt: { type: 'string', format: 'date-time' },
+          },
+        },
+        SecretGroupCreate: {
+          type: 'object',
+          required: ['name', 'data'],
+          properties: {
+            name: { type: 'string', example: 'database-credentials' },
+            description: { type: 'string', nullable: true },
+            data: {
+              type: 'object',
+              additionalProperties: { type: 'string' },
+              example: { username: 'app', password: 's3cr3t' },
+            },
+            metadata: { type: 'object', additionalProperties: true },
+            tags: { type: 'array', items: { type: 'string' } },
+            syncLocation: {
+              type: 'string',
+              description: 'Path for this secret group, relative to the tenant directory. Defaults to secret-groups/{{secretGroup.id}}.',
+              example: 'secret-groups/{{secretGroup.id}}',
+            },
+          },
+        },
+        SecretGroupReplacePayload: {
+          type: 'object',
+          required: ['data'],
+          properties: {
+            data: {
+              type: 'object',
+              additionalProperties: { type: 'string' },
+              example: { username: 'app', password: 'new-s3cr3t' },
+            },
+            description: { type: 'string', nullable: true },
+            metadata: { type: 'object', additionalProperties: true },
+            tags: { type: 'array', items: { type: 'string' } },
+            syncLocation: { type: 'string' },
+          },
+        },
+        SecretGroupUpdateMetadata: {
+          type: 'object',
+          properties: {
+            description: { type: 'string', nullable: true },
+            metadata: { type: 'object', additionalProperties: true },
+            tags: { type: 'array', items: { type: 'string' } },
+            syncLocation: { type: 'string' },
+          },
+        },
+        SecretGroup: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            tenantId: { type: 'string', format: 'uuid' },
+            name: { type: 'string' },
+            description: { type: 'string', nullable: true },
+            status: { type: 'string', enum: ['ACTIVE', 'DELETING', 'DELETED'] },
+            payloadVersion: { type: 'integer' },
+            revision: { type: 'integer' },
+            rowVersion: { type: 'integer' },
+            kekVersion: { type: 'integer' },
+            syncLocation: { type: 'string', nullable: true },
+            metadata: { type: 'object', additionalProperties: true },
+            tags: { type: 'array', items: { type: 'string' } },
+            createdAt: { type: 'string', format: 'date-time' },
+            updatedAt: { type: 'string', format: 'date-time' },
+          },
+        },
+        SecretGroupList: {
+          type: 'object',
+          properties: {
+            items: { type: 'array', items: { $ref: '#/components/schemas/SecretGroup' } },
+            pagination: {
+              type: 'object',
+              properties: {
+                limit: { type: 'integer' },
+                offset: { type: 'integer' },
+                total: { type: 'integer' },
+              },
+            },
+          },
+        },
+        PlaintextSecretGroup: {
+          type: 'object',
+          properties: {
+            tenantId: { type: 'string', format: 'uuid' },
+            secretGroupId: { type: 'string', format: 'uuid' },
+            name: { type: 'string' },
+            payloadVersion: { type: 'integer' },
+            revision: { type: 'integer' },
+            data: {
+              type: 'object',
+              additionalProperties: { type: 'string' },
+              example: { username: 'app', password: 's3cr3t' },
+            },
+          },
+        },
+        KubernetesRenderOptions: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Kubernetes Secret name. Defaults to the secret-group name.' },
+            namespace: { type: 'string', description: 'Defaults to default.' },
+            type: { type: 'string', description: 'Defaults to Opaque.' },
+            format: { type: 'string', enum: ['json', 'yaml'], default: 'json' },
+          },
+        },
+        RenderFromGitRequest: {
+          type: 'object',
+          required: ['tenant', 'secretGroup'],
+          properties: {
+            tenant: {
+              type: 'object',
+              additionalProperties: true,
+              description: 'EncryptedTenant document read from Git.',
+            },
+            secretGroup: {
+              type: 'object',
+              additionalProperties: true,
+              description: 'EncryptedSecretGroup document read from Git.',
+            },
+            name: { type: 'string' },
+            namespace: { type: 'string', default: 'default' },
+            type: { type: 'string', default: 'Opaque' },
+            format: { type: 'string', enum: ['json', 'yaml'], default: 'json' },
+          },
+        },
+        RotateKey: {
+          type: 'object',
+          properties: {
+            reason: { type: 'string', nullable: true },
+            autoRewrap: { type: 'boolean', default: false },
+          },
+        },
+        RetireKey: {
+          type: 'object',
+          required: ['confirm'],
+          properties: { confirm: { type: 'boolean', enum: [true] } },
+        },
+        StartRewrap: {
+          type: 'object',
+          properties: {
+            targetKekVersion: { type: 'integer', minimum: 1 },
+            includeRetainedVersions: { type: 'boolean', default: true },
+          },
+        },
+        GitDestinationCreate: {
+          type: 'object',
+          required: ['provider', 'displayName', 'repositoryOwnerOrGroup', 'repositoryName', 'accessToken'],
+          properties: {
+            provider: { type: 'string', enum: ['GITHUB', 'GITLAB'], example: 'GITLAB' },
+            displayName: { type: 'string', example: 'prod config repo' },
+            repositoryOwnerOrGroup: { type: 'string', example: 'acme' },
+            repositoryName: { type: 'string', example: 'clavis-config' },
+            repositoryId: { type: 'string', nullable: true },
+            apiBaseUrl: { type: 'string', nullable: true, example: 'https://gitlab.com/api/v4' },
+            branch: { type: 'string', default: 'main' },
+            basePath: { type: 'string', default: '', example: 'clusters/prod' },
+            fileExtension: { type: 'string', enum: ['json', 'yaml'], default: 'yaml' },
+            outputTemplate: { type: 'string', nullable: true },
+            accessToken: { type: 'string', description: 'Stored encrypted; never returned.' },
+            syncMode: { type: 'string', enum: ['DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST'], default: 'DIRECT_COMMIT' },
+            deletionPolicy: { type: 'string', enum: ['DELETE', 'TOMBSTONE'], default: 'TOMBSTONE' },
+          },
+        },
+        GitDestinationUpdate: {
+          type: 'object',
+          properties: {
+            displayName: { type: 'string' },
+            repositoryOwnerOrGroup: { type: 'string' },
+            repositoryName: { type: 'string' },
+            repositoryId: { type: 'string', nullable: true },
+            apiBaseUrl: { type: 'string', nullable: true },
+            branch: { type: 'string' },
+            basePath: { type: 'string' },
+            fileExtension: { type: 'string', enum: ['json', 'yaml'] },
+            outputTemplate: { type: 'string', nullable: true },
+            accessToken: { type: 'string' },
+            syncMode: { type: 'string', enum: ['DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST'] },
+            deletionPolicy: { type: 'string', enum: ['DELETE', 'TOMBSTONE'] },
+            status: { type: 'string', enum: ['ACTIVE', 'PAUSED'] },
+          },
+        },
+        GitDestination: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            tenantId: { type: 'string', format: 'uuid' },
+            provider: { type: 'string', enum: ['GITHUB', 'GITLAB'] },
+            displayName: { type: 'string' },
+            repositoryOwnerOrGroup: { type: 'string' },
+            repositoryName: { type: 'string' },
+            repositoryId: { type: 'string', nullable: true },
+            apiBaseUrl: { type: 'string', nullable: true },
+            branch: { type: 'string' },
+            basePath: { type: 'string' },
+            fileExtension: { type: 'string', enum: ['json', 'yaml'] },
+            outputTemplate: { type: 'string', nullable: true },
+            syncMode: { type: 'string' },
+            deletionPolicy: { type: 'string' },
+            status: { type: 'string', enum: ['ACTIVE', 'PAUSED', 'ERROR'] },
+            lastErrorCode: { type: 'string', nullable: true },
+            lastCommitSha: { type: 'string', nullable: true },
+            lastSyncedAt: { type: 'string', format: 'date-time', nullable: true },
+            credentialConfigured: { type: 'boolean' },
+            createdAt: { type: 'string', format: 'date-time' },
+            updatedAt: { type: 'string', format: 'date-time' },
+          },
+        },
+      },
+    },
+    paths: {
+      '/health/live': {
+        get: {
+          tags: ['Operations'],
+          summary: 'Liveness probe',
+          security: [],
+          responses: { '200': { description: 'Process is alive' } },
+        },
+      },
+      '/health/ready': {
+        get: {
+          tags: ['Operations'],
+          summary: 'Readiness probe',
+          security: [],
+          responses: { '200': { description: 'Ready' }, '503': { description: 'Not ready' } },
+        },
+      },
+      '/metrics': {
+        get: {
+          tags: ['Operations'],
+          summary: 'Prometheus metrics',
+          security: [],
+          responses: { '200': { description: 'Prometheus exposition text' } },
+        },
+      },
+      '/api/v1/tenants': {
+        post: {
+          tags: ['Tenants'],
+          summary: 'Create a tenant and its first KEK',
+          parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }],
+          requestBody: jsonBody({ $ref: '#/components/schemas/TenantCreate' }, {
+            name: 'acme',
+            metadata: { environment: 'prod' },
+          }),
+          responses: {
+            '201': jsonResponse('Tenant created', { $ref: '#/components/schemas/Tenant' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}': {
+        get: {
+          tags: ['Tenants'],
+          summary: 'Get tenant metadata',
+          parameters: [{ $ref: '#/components/parameters/TenantId' }],
+          responses: {
+            '200': jsonResponse('Tenant', { $ref: '#/components/schemas/Tenant' }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+        patch: {
+          tags: ['Tenants'],
+          summary: 'Update tenant metadata, path or status',
+          parameters: [{ $ref: '#/components/parameters/TenantId' }],
+          requestBody: jsonBody({ $ref: '#/components/schemas/TenantUpdate' }, {
+            metadata: { environment: 'staging' },
+          }),
+          responses: {
+            '200': jsonResponse('Updated tenant', { $ref: '#/components/schemas/Tenant' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/secret-groups': {
+        post: {
+          tags: ['Secret groups'],
+          summary: 'Create an encrypted secret group',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/IdempotencyKey' },
+          ],
+          requestBody: jsonBody({ $ref: '#/components/schemas/SecretGroupCreate' }, {
+            name: 'database-credentials',
+            data: { username: 'app', password: 's3cr3t' },
+          }),
+          responses: {
+            '201': jsonResponse('Secret group created', { $ref: '#/components/schemas/SecretGroup' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
+          },
+        },
+        get: {
+          tags: ['Secret groups'],
+          summary: 'List secret groups (metadata only)',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { name: 'limit', in: 'query', schema: { type: 'integer', default: 20, maximum: 100 } },
+            { name: 'offset', in: 'query', schema: { type: 'integer', default: 0 } },
+            { name: 'tag', in: 'query', schema: { type: 'string' } },
+          ],
+          responses: {
+            '200': jsonResponse('Secret groups', { $ref: '#/components/schemas/SecretGroupList' }),
+            '401': errorResponse,
+            '403': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/secret-groups/{secretGroupId}': {
+        get: {
+          tags: ['Secret groups'],
+          summary: 'Get secret-group metadata',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/SecretGroupId' },
+          ],
+          responses: {
+            '200': jsonResponse('Secret group', { $ref: '#/components/schemas/SecretGroup' }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+        put: {
+          tags: ['Secret groups'],
+          summary: 'Replace the encrypted payload',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/SecretGroupId' },
+            { $ref: '#/components/parameters/IfMatch' },
+          ],
+          requestBody: jsonBody({ $ref: '#/components/schemas/SecretGroupReplacePayload' }, {
+            data: { username: 'app', password: 'new-s3cr3t' },
+          }),
+          responses: {
+            '200': jsonResponse('Updated secret group', { $ref: '#/components/schemas/SecretGroup' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '412': errorResponse,
+          },
+        },
+        delete: {
+          tags: ['Secret groups'],
+          summary: 'Soft-delete a secret group',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/SecretGroupId' },
+          ],
+          responses: {
+            '204': { description: 'Deleted' },
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/secret-groups/{secretGroupId}/metadata': {
+        patch: {
+          tags: ['Secret groups'],
+          summary: 'Update metadata without re-encrypting the payload',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/SecretGroupId' },
+            { $ref: '#/components/parameters/IfMatch' },
+          ],
+          requestBody: jsonBody({ $ref: '#/components/schemas/SecretGroupUpdateMetadata' }, {
+            tags: ['prod'],
+          }),
+          responses: {
+            '200': jsonResponse('Updated secret group', { $ref: '#/components/schemas/SecretGroup' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '412': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/secret-groups/{secretGroupId}/plaintext': {
+        get: {
+          tags: ['Secret groups'],
+          summary: 'Read the decrypted key-value payload',
+          description: 'Requires secret-group:read-plaintext. Response is sent with Cache-Control: no-store.',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/SecretGroupId' },
+          ],
+          responses: {
+            '200': jsonResponse('Plaintext payload', { $ref: '#/components/schemas/PlaintextSecretGroup' }, {
+              tenantId: '00000000-0000-0000-0000-000000000000',
+              secretGroupId: '00000000-0000-0000-0000-000000000000',
+              name: 'database-credentials',
+              payloadVersion: 1,
+              revision: 1,
+              data: { username: 'app', password: 's3cr3t' },
+            }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '409': errorResponse,
+            '422': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/secret-groups/{secretGroupId}/kubernetes-secret': {
+        post: {
+          tags: ['Rendering'],
+          summary: 'Render a Kubernetes Secret from PostgreSQL',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/SecretGroupId' },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/KubernetesRenderOptions' },
+                example: { name: 'db-creds', namespace: 'default', format: 'json' },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Kubernetes Secret manifest (JSON or YAML)',
+              headers: { 'Cache-Control': { schema: { type: 'string', example: 'no-store' } } },
+              content: {
+                'application/json': { schema: { type: 'object', additionalProperties: true } },
+                'application/yaml': { schema: { type: 'string' } },
+              },
+            },
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '409': errorResponse,
+            '422': errorResponse,
+          },
+        },
+      },
+      '/api/v1/render/kubernetes-secret': {
+        post: {
+          tags: ['Rendering'],
+          summary: 'Reverse-render a Kubernetes Secret from Git documents',
+          description:
+            'No database lookup. Pass the EncryptedTenant and EncryptedSecretGroup documents read from Git. ' +
+            'Requires secret-group:read-plaintext and a matching tenant claim.',
+          requestBody: jsonBody({ $ref: '#/components/schemas/RenderFromGitRequest' }),
+          responses: {
+            '200': {
+              description: 'Kubernetes Secret manifest (JSON or YAML)',
+              headers: { 'Cache-Control': { schema: { type: 'string', example: 'no-store' } } },
+              content: {
+                'application/json': { schema: { type: 'object', additionalProperties: true } },
+                'application/yaml': { schema: { type: 'string' } },
+              },
+            },
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
+            '422': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/keys/rotate': {
+        post: {
+          tags: ['Key rotation'],
+          summary: 'Create and activate a new tenant KEK version',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/IdempotencyKey' },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/RotateKey' },
+                example: { reason: 'scheduled rotation', autoRewrap: true },
+              },
+            },
+          },
+          responses: {
+            '201': jsonResponse('Key rotated', {
+              type: 'object',
+              properties: {
+                tenantId: { type: 'string', format: 'uuid' },
+                previousActiveVersion: { type: 'integer' },
+                newActiveVersion: { type: 'integer' },
+                status: { type: 'string', example: 'ACTIVE' },
+                rewrapRequired: { type: 'boolean' },
+                rewrapJobId: { type: 'string', format: 'uuid' },
+              },
+            }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/keys': {
+        get: {
+          tags: ['Key rotation'],
+          summary: 'List tenant key versions',
+          parameters: [{ $ref: '#/components/parameters/TenantId' }],
+          responses: {
+            '200': jsonResponse('Key versions', {
+              type: 'object',
+              properties: {
+                tenantId: { type: 'string', format: 'uuid' },
+                activeKekVersion: { type: 'integer' },
+                keys: { type: 'array', items: { type: 'object', additionalProperties: true } },
+              },
+            }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/keys/{version}/retire': {
+        post: {
+          tags: ['Key rotation'],
+          summary: 'Disable an old key version after reference checks',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/KeyVersion' },
+          ],
+          requestBody: jsonBody({ $ref: '#/components/schemas/RetireKey' }, { confirm: true }),
+          responses: {
+            '200': jsonResponse('Key retired', { type: 'object', additionalProperties: true }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '409': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/rewrap': {
+        post: {
+          tags: ['Key rotation'],
+          summary: 'Queue an asynchronous rewrap job',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/IdempotencyKey' },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/StartRewrap' },
+                example: { targetKekVersion: 2, includeRetainedVersions: true },
+              },
+            },
+          },
+          responses: {
+            '202': jsonResponse('Rewrap queued', {
+              type: 'object',
+              properties: {
+                jobId: { type: 'string', format: 'uuid' },
+                tenantId: { type: 'string', format: 'uuid' },
+                sourceVersions: { type: 'array', items: { type: 'integer' } },
+                targetKekVersion: { type: 'integer' },
+                status: { type: 'string', example: 'QUEUED' },
+              },
+            }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/rewrap/{jobId}': {
+        get: {
+          tags: ['Key rotation'],
+          summary: 'Get rewrap job status',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/JobId' },
+          ],
+          responses: {
+            '200': jsonResponse('Rewrap job', { type: 'object', additionalProperties: true }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/git-destinations': {
+        post: {
+          tags: ['Git destinations'],
+          summary: 'Create a Git destination for the tenant',
+          parameters: [{ $ref: '#/components/parameters/TenantId' }],
+          requestBody: jsonBody({ $ref: '#/components/schemas/GitDestinationCreate' }, {
+            provider: 'GITLAB',
+            displayName: 'prod config repo',
+            repositoryOwnerOrGroup: 'acme',
+            repositoryName: 'clavis-config',
+            branch: 'main',
+            basePath: 'clusters/prod',
+            fileExtension: 'yaml',
+            accessToken: 'glpat-...',
+          }),
+          responses: {
+            '201': jsonResponse('Destination created', { $ref: '#/components/schemas/GitDestination' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
+          },
+        },
+        get: {
+          tags: ['Git destinations'],
+          summary: 'List tenant Git destinations',
+          parameters: [{ $ref: '#/components/parameters/TenantId' }],
+          responses: {
+            '200': {
+              description: 'Destinations',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'array',
+                    items: { $ref: '#/components/schemas/GitDestination' },
+                  },
+                },
+              },
+            },
+            '401': errorResponse,
+            '403': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}': {
+        get: {
+          tags: ['Git destinations'],
+          summary: 'Get a Git destination',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/DestinationId' },
+          ],
+          responses: {
+            '200': jsonResponse('Destination', { $ref: '#/components/schemas/GitDestination' }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+        patch: {
+          tags: ['Git destinations'],
+          summary: 'Update a Git destination',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/DestinationId' },
+          ],
+          requestBody: jsonBody({ $ref: '#/components/schemas/GitDestinationUpdate' }, {
+            branch: 'main',
+            status: 'ACTIVE',
+          }),
+          responses: {
+            '200': jsonResponse('Updated destination', { $ref: '#/components/schemas/GitDestination' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+        delete: {
+          tags: ['Git destinations'],
+          summary: 'Delete a Git destination',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/DestinationId' },
+          ],
+          responses: {
+            '204': { description: 'Deleted' },
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/test': {
+        post: {
+          tags: ['Git destinations'],
+          summary: 'Test repository access',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/DestinationId' },
+          ],
+          responses: {
+            '200': jsonResponse('Connection result', {
+              type: 'object',
+              properties: {
+                ok: { type: 'boolean' },
+                message: { type: 'string' },
+                defaultBranch: { type: 'string', nullable: true },
+              },
+            }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/preview': {
+        post: {
+          tags: ['Git destinations'],
+          summary: 'Preview the encrypted Git document for a secret group',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/DestinationId' },
+          ],
+          requestBody: jsonBody({
+            type: 'object',
+            required: ['secretGroupId'],
+            properties: { secretGroupId: { type: 'string', format: 'uuid' } },
+          }),
+          responses: {
+            '200': jsonResponse('Encrypted preview', {
+              type: 'object',
+              properties: {
+                path: { type: 'string' },
+                format: { type: 'string', enum: ['json', 'yaml'] },
+                content: { type: 'string' },
+              },
+            }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/dry-run': {
+        post: {
+          tags: ['Git destinations'],
+          summary: 'Alias for preview',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/DestinationId' },
+          ],
+          requestBody: jsonBody({
+            type: 'object',
+            required: ['secretGroupId'],
+            properties: { secretGroupId: { type: 'string', format: 'uuid' } },
+          }),
+          responses: {
+            '200': jsonResponse('Encrypted preview', {
+              type: 'object',
+              properties: {
+                path: { type: 'string' },
+                format: { type: 'string', enum: ['json', 'yaml'] },
+                content: { type: 'string' },
+              },
+            }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/sync': {
+        post: {
+          tags: ['Git destinations'],
+          summary: 'Queue a manual sync for this destination',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/DestinationId' },
+          ],
+          responses: {
+            '202': jsonResponse('Sync queued', {
+              type: 'object',
+              properties: {
+                status: { type: 'string', example: 'QUEUED' },
+                destinationId: { type: 'string', format: 'uuid' },
+                queued: { type: 'integer' },
+              },
+            }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/sync-status': {
+        get: {
+          tags: ['Git destinations'],
+          summary: 'Get destination and outbox sync status',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/DestinationId' },
+          ],
+          responses: {
+            '200': jsonResponse('Sync status', { type: 'object', additionalProperties: true }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+      },
+    },
+  } as unknown as OpenAPIObject;
+
+  return document;
+}

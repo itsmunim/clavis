@@ -1,0 +1,37 @@
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { CurrentPrincipal } from '../auth/decorators/current-principal.decorator.js';
+import { RequireScopes } from '../auth/decorators/require-scopes.decorator.js';
+import { AuthPrincipal } from '../auth/principal.js';
+import { SCOPES } from '../auth/scopes.js';
+import { RenderKubernetesSecretDto } from './dto/render-kubernetes-secret.dto.js';
+import { RenderService } from './render.service.js';
+
+@Controller('render')
+export class RenderController {
+  constructor(private readonly renderService: RenderService) {}
+
+  @Post('kubernetes-secret')
+  @HttpCode(HttpStatus.OK)
+  @RequireScopes(SCOPES.SECRET_GROUP_READ_PLAINTEXT)
+  async renderKubernetesSecret(
+    @Body() dto: RenderKubernetesSecretDto,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @Res() response: Response,
+  ): Promise<void> {
+    const result = await this.renderService.renderKubernetesSecret(dto, principal);
+    response.setHeader('Cache-Control', 'no-store');
+    if (result.format === 'yaml') {
+      response.status(HttpStatus.OK).type('application/yaml; charset=utf-8').send(result.yaml);
+      return;
+    }
+    response.status(HttpStatus.OK).type('application/json; charset=utf-8').json(result.manifest);
+  }
+}

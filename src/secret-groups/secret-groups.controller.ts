@@ -123,6 +123,25 @@ export class SecretGroupsController {
     await this.secretGroupsService.delete(tenantId, secretGroupId, principal, requestId);
   }
 
+  @Get(':secretGroupId/plaintext')
+  @RequireScopes(SCOPES.SECRET_GROUP_READ_PLAINTEXT)
+  async getPlaintext(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @RequestId() requestId: string | null,
+    @Res() response: Response,
+  ): Promise<void> {
+    const result = await this.secretGroupsService.getPlaintext(
+      tenantId,
+      secretGroupId,
+      principal,
+      requestId,
+    );
+    response.setHeader('Cache-Control', 'no-store');
+    response.status(HttpStatus.OK).type('application/json; charset=utf-8').json(result);
+  }
+
   @Post(':secretGroupId/kubernetes-secret')
   @HttpCode(HttpStatus.OK)
   @RequireScopes(SCOPES.SECRET_GROUP_READ_PLAINTEXT)

@@ -14,7 +14,6 @@ describe('validateEnv', () => {
     expect(env.ROLE).toBe('all');
     expect(env.DATABASE_SSL).toBe(false);
     expect(env.DATABASE_POOL_MAX).toBe(20);
-    expect(env.KEY_PROVIDER).toBe('local-wrapped');
     expect(env.LOG_LEVEL).toBe('info');
   });
 
@@ -34,6 +33,15 @@ describe('validateEnv', () => {
     expect(env.LOG_LEVEL).toBe('debug');
   });
 
+  it('requires DATABASE_URL for every role', () => {
+    expect(() =>
+      validateEnv({
+        PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
+        AUTH_JWT_SECRET_FILE: '/run/secrets/auth-jwt-secret',
+      }),
+    ).toThrow(/DATABASE_URL/);
+  });
+
   it('fails closed when required values are missing or invalid', () => {
     expect(() => validateEnv({})).toThrow(/DATABASE_URL/);
     expect(() => validateEnv({ ...baseEnv, PLATFORM_ROOT_KEY_FILE: '' })).toThrow(
@@ -46,6 +54,7 @@ describe('validateEnv', () => {
       /DATABASE_URL/,
     );
     expect(() => validateEnv({ ...baseEnv, ROLE: 'unknown' })).toThrow(/ROLE/);
+    expect(() => validateEnv({ ...baseEnv, ROLE: 'render' })).toThrow(/ROLE/);
     expect(() => validateEnv({ ...baseEnv, PORT: '99999' })).toThrow(/PORT/);
   });
 });

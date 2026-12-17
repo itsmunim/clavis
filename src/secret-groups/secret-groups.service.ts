@@ -12,6 +12,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { AuthPrincipal } from '../auth/principal.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
 import { isUniqueViolation } from '../common/database/pg-errors.js';
+import { buildKubernetesSecretManifest } from '../common/kubernetes/kubernetes-secret.js';
 import { mapCryptoErrorToHttp } from '../common/errors/crypto-error.mapper.js';
 import {
   assertExpectedRowVersion,
@@ -55,6 +56,15 @@ export interface KubernetesSecretRenderResult {
   format: 'json' | 'yaml';
   manifest: Record<string, unknown>;
   yaml?: string;
+}
+
+export interface PlaintextSecretGroupResponse {
+  tenantId: string;
+  secretGroupId: string;
+  name: string;
+  payloadVersion: number;
+  revision: number;
+  data: Record<string, string>;
 }
 
 @Injectable()
@@ -508,6 +518,52 @@ export class SecretGroupsService {
     });
   }
 
+  async getPlaintext(
+    tenantId: string,
+    secretGroupId: string,
+    principal: AuthPrincipal,
+    requestId: string | null,
+  ): Promise<PlaintextSecretGroupResponse> {
+    this.access.assertAccess(principal, tenantId);
+    await this.requireTenant(tenantId, true);
+
+    const group = await this.secretGroups.findActiveById(tenantId, secretGroupId);
+    if (!group) {
+      throw new NotFoundException('Secret group not found');
+    }
+
+    const plaintext = await this.decryptOrThrow({
+      tenantId,
+      secretGroupId,
+      payloadVersion: group.payloadVersion,
+      encryptedPayload: this.toEncryptedPayload(group),
+    });
+    const data = validateSecretData(plaintext);
+
+    await this.audit.record({
+      tenantId,
+      actorId: principal.subject,
+      operation: 'secret_group.plaintext_read',
+      resourceType: 'secret_group',
+      resourceId: secretGroupId,
+      requestId,
+      outcome: 'SUCCESS',
+      metadata: {
+        format: 'plaintext',
+        payloadVersion: group.payloadVersion,
+      },
+    });
+
+    return {
+      tenantId,
+      secretGroupId,
+      name: group.name,
+      payloadVersion: group.payloadVersion,
+      revision: group.revision,
+      data,
+    };
+  }
+
   async renderKubernetesSecret(
     tenantId: string,
     secretGroupId: string,
@@ -540,24 +596,12 @@ export class SecretGroupsService {
     const type = dto.type !== undefined ? validateKubernetesSecretType(dto.type) : 'Opaque';
     const format = dto.format ?? 'json';
 
-    const encoded: Record<string, string> = {};
-    let encodedBytes = 0;
-    for (const [key, value] of Object.entries(data)) {
-      const encodedValue = Buffer.from(value, 'utf8').toString('base64');
-      encoded[key] = encodedValue;
-      encodedBytes += Buffer.byteLength(encodedValue, 'utf8');
-    }
-    if (encodedBytes > 1024 * 1024) {
-      throw new BadRequestException('Rendered Kubernetes Secret exceeds the 1 MiB size limit');
-    }
-
-    const manifest: Record<string, unknown> = {
-      apiVersion: 'v1',
-      kind: 'Secret',
-      metadata: { name, namespace },
+    const manifest: Record<string, unknown> = buildKubernetesSecretManifest({
+      data,
+      name,
+      namespace,
       type,
-      data: encoded,
-    };
+    });
 
     await this.audit.record({
       tenantId,

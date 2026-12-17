@@ -7,7 +7,11 @@ export type KeyProviderErrorCode =
   | 'UNSUPPORTED_KEY_PROVIDER'
   | 'WRAP_FAILED'
   | 'UNWRAP_FAILED'
-  | 'INVALID_INPUT';
+  | 'INVALID_INPUT'
+  | 'PROVIDER_AUTH_FAILED'
+  | 'PROVIDER_UNAVAILABLE'
+  | 'PROVIDER_REQUEST_FAILED'
+  | 'PROVIDER_KEY_INVALID';
 
 export class KeyProviderError extends Error {
   readonly code: KeyProviderErrorCode;

@@ -1,0 +1,13 @@
+scrape_configs:
+  - job_name: clavis
+    metrics_path: /metrics
+    scheme: https
+    static_configs:
+      - targets:
+          - clavis-api.example.internal:443
+        labels:
+          role: api
+      - targets:
+          - clavis-worker.example.internal:443
+        labels:
+          role: worker

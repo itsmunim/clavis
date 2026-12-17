@@ -2,11 +2,14 @@ import {
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthTokenService } from './auth-token.service.js';
+import { RateLimiterService } from './rate-limiter.service.js';
 import { IS_PUBLIC_KEY } from './decorators/public.decorator.js';
 import { REQUIRED_SCOPES_KEY } from './decorators/require-scopes.decorator.js';
 import { AuthenticatedRequest } from './principal.js';
@@ -16,6 +19,7 @@ export class AuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly tokenService: AuthTokenService,
+    private readonly rateLimiter: RateLimiterService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -39,6 +43,13 @@ export class AuthGuard implements CanActivate {
 
     const principal = await this.tokenService.verify(token);
     request.principal = principal;
+
+    const decision = this.rateLimiter.consume(principal.subject);
+    if (!decision.allowed) {
+      const response = context.switchToHttp().getResponse<{ setHeader?: (name: string, value: string) => void }>();
+      response.setHeader?.('Retry-After', String(decision.retryAfterSeconds));
+      throw new HttpException('Rate limit exceeded', HttpStatus.TOO_MANY_REQUESTS);
+    }
 
     const requiredScopes =
       this.reflector.getAllAndOverride<string[]>(REQUIRED_SCOPES_KEY, [

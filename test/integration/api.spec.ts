@@ -10,6 +10,13 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDataSource } from '../../src/database/data-source-options.js';
+import { TenantKeyVersionEntity } from '../../src/key-management/entities/tenant-key-version.entity.js';
+import {
+  toSecretGroupConfigDocument,
+  toTenantConfigDocument,
+} from '../../src/render/config-documents.js';
+import { SecretGroupEntity } from '../../src/secret-groups/entities/secret-group.entity.js';
+import { TenantEntity } from '../../src/tenants/entities/tenant.entity.js';
 
 const authSecret = '0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -241,6 +248,54 @@ describe('Tenant and secret-group API (integration)', () => {
     expect(outbox.map((row) => row.event_type)).toEqual(
       expect.arrayContaining(['SECRET_GROUP_CREATED', 'SECRET_GROUP_UPDATED']),
     );
+  });
+
+  it('renders a Kubernetes Secret from exported Git config documents', async () => {
+    const tenant = await migrationDataSource
+      .getRepository(TenantEntity)
+      .findOneByOrFail({ id: tenantId });
+    const keyVersions = await migrationDataSource
+      .getRepository(TenantKeyVersionEntity)
+      .find({ where: { tenantId } });
+    const group = await migrationDataSource
+      .getRepository(SecretGroupEntity)
+      .findOneByOrFail({ id: secretGroupId });
+    const tenantConfig = toTenantConfigDocument(tenant, keyVersions);
+    const secretGroupConfig = toSecretGroupConfigDocument(group);
+
+    const rendered = await api()
+      .post('/api/v1/render/kubernetes-secret')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ tenant: tenantConfig, secretGroup: secretGroupConfig, namespace: 'gitops' })
+      .expect(200);
+    expect(rendered.headers['cache-control']).toBe('no-store');
+    expect(rendered.body).toMatchObject({
+      apiVersion: 'v1',
+      kind: 'Secret',
+      metadata: { name: 'db-creds', namespace: 'gitops' },
+      data: {
+        username: Buffer.from('app').toString('base64'),
+        password: Buffer.from('next').toString('base64'),
+      },
+    });
+
+    await api()
+      .post('/api/v1/render/kubernetes-secret')
+      .set('Authorization', `Bearer ${otherTenantToken}`)
+      .send({ tenant: tenantConfig, secretGroup: secretGroupConfig })
+      .expect(404);
+
+    await api()
+      .post('/api/v1/render/kubernetes-secret')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        tenant: tenantConfig,
+        secretGroup: {
+          ...secretGroupConfig,
+          metadata: { ...secretGroupConfig.metadata, payloadVersion: 99 },
+        },
+      })
+      .expect(422);
   });
 
   it('soft-deletes a secret group', async () => {

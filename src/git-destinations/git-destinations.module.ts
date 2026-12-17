@@ -1,0 +1,22 @@
+import { Module } from '@nestjs/common';
+import { AuditModule } from '../audit/audit.module.js';
+import { AuthModule } from '../auth/auth.module.js';
+import { DatabaseModule } from '../database/database.module.js';
+import { OutboxModule } from '../outbox/outbox.module.js';
+import { GitProvidersModule } from '../git-sync/providers/git-providers.module.js';
+import { GitCredentialCryptoService } from './git-credential-crypto.service.js';
+import { GitDestinationRepository } from './git-destination.repository.js';
+import { GitDestinationsController } from './git-destinations.controller.js';
+import { GitDestinationsService } from './git-destinations.service.js';
+
+@Module({
+  imports: [DatabaseModule, AuthModule, AuditModule, OutboxModule, GitProvidersModule],
+  controllers: [GitDestinationsController],
+  providers: [
+    GitDestinationsService,
+    GitDestinationRepository,
+    GitCredentialCryptoService,
+  ],
+  exports: [GitDestinationsService, GitDestinationRepository, GitCredentialCryptoService],
+})
+export class GitDestinationsModule {}

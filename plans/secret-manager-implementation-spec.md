@@ -667,9 +667,11 @@ Soft-delete initially, with an explicit retention/purge policy. Emit Git
 deletion/tombstone event. Do not silently remove Git history; document
 that Git may retain previous ciphertext in repository history.
 
-#### `POST /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/decrypt`
+#### `GET /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/plaintext`
 
-Optional, highly privileged endpoint. Return plaintext only with a
+Implemented as a highly privileged endpoint. (`POST .../decrypt` was the
+original suggested shape; the current implementation uses `GET .../plaintext`.)
+Return plaintext only with a
 dedicated scope and audit event. Prefer workload identity and
 short-lived authorization.
 
@@ -787,6 +789,8 @@ Suggested endpoints:
 -   `PATCH /api/v1/tenants/:tenantId/git-destinations/:destinationId`
 -   `DELETE /api/v1/tenants/:tenantId/git-destinations/:destinationId`
 -   `POST /api/v1/tenants/:tenantId/git-destinations/:destinationId/test`
+-   `POST /api/v1/tenants/:tenantId/git-destinations/:destinationId/preview`
+-   `POST /api/v1/tenants/:tenantId/git-destinations/:destinationId/dry-run`
 -   `POST /api/v1/tenants/:tenantId/git-destinations/:destinationId/sync`
 -   `GET /api/v1/tenants/:tenantId/git-destinations/:destinationId/sync-status`
 
@@ -796,8 +800,8 @@ branch/path configuration without exposing credentials.
 ### 6.5 API conventions
 
 -   TLS required in production.
--   Authentication via service-to-service identity (OIDC/JWT, mTLS or a
-    platform identity mechanism).
+-   Authentication via static HS256 JWT bearer tokens in the current release;
+    OIDC/mTLS remain future extensions.
 -   Authorization scopes must distinguish tenant administration, secret
     metadata read/write, plaintext read, key rotation, rewrap, key
     retirement and Git destination management.
@@ -814,6 +818,83 @@ branch/path configuration without exposing credentials.
 -   Add OpenAPI documentation and generated client schemas.
 
 ------------------------------------------------------------------------
+
+### 6.6 Implemented endpoint catalog (current release)
+
+The current implementation is intentionally small. It uses PostgreSQL as the
+authoritative store, `PLATFORM_ROOT_KEY_FILE` for envelope encryption, static
+HS256 JWTs for authentication, and GitLab/GitHub as optional Git projections.
+There is no OIDC mode and no Vault/KMS provider in this release; those remain
+future extensions.
+
+All routes below are under `/api/v1` unless noted. Every route except health and
+metrics requires `Authorization: Bearer <jwt>` and the listed scope.
+
+| Method | Path | Scope | Purpose |
+| --- | --- | --- | --- |
+| GET | `/health/live` | public | Liveness |
+| GET | `/health/ready` | public | Readiness |
+| GET | `/metrics` | public | Prometheus metrics |
+| POST | `/tenants` | `tenant:create` | Create tenant + initial KEK (`Idempotency-Key`) |
+| GET | `/tenants/:tenantId` | `tenant:read` | Tenant metadata |
+| PATCH | `/tenants/:tenantId` | `tenant:update` | Update name, metadata, Git path, status |
+| POST | `/tenants/:tenantId/secret-groups` | `secret-group:create` | Encrypt and create a secret group |
+| GET | `/tenants/:tenantId/secret-groups` | `secret-group:read-metadata` | List groups (`limit`, `offset`, `tag`) |
+| GET | `/tenants/:tenantId/secret-groups/:secretGroupId` | `secret-group:read-metadata` | Group metadata |
+| PUT | `/tenants/:tenantId/secret-groups/:secretGroupId` | `secret-group:update` | Replace payload (`If-Match`) |
+| PATCH | `/tenants/:tenantId/secret-groups/:secretGroupId/metadata` | `secret-group:update` | Metadata-only update (`If-Match`) |
+| DELETE | `/tenants/:tenantId/secret-groups/:secretGroupId` | `secret-group:delete` | Soft-delete |
+| GET | `/tenants/:tenantId/secret-groups/:secretGroupId/plaintext` | `secret-group:read-plaintext` | Return decrypted key/value payload (`Cache-Control: no-store`) |
+| POST | `/tenants/:tenantId/secret-groups/:secretGroupId/kubernetes-secret` | `secret-group:read-plaintext` | Render Kubernetes Secret from PostgreSQL |
+| POST | `/render/kubernetes-secret` | `secret-group:read-plaintext` | Reverse-render from Git tenant + secret-group documents |
+| POST | `/tenants/:tenantId/keys/rotate` | `tenant-key:rotate` | Create/activate a KEK version (`Idempotency-Key`) |
+| GET | `/tenants/:tenantId/keys` | `tenant:read` | List key versions |
+| POST | `/tenants/:tenantId/keys/:version/retire` | `tenant-key:retire` | Disable old key after reference checks |
+| POST | `/tenants/:tenantId/rewrap` | `tenant-key:rewrap` | Queue rewrap job (`Idempotency-Key`) |
+| GET | `/tenants/:tenantId/rewrap/:jobId` | `tenant-key:rewrap` | Rewrap progress |
+| POST | `/tenants/:tenantId/git-destinations` | `git-destination:manage` | Create Git destination |
+| GET | `/tenants/:tenantId/git-destinations` | `git-destination:manage` | List destinations |
+| GET | `/tenants/:tenantId/git-destinations/:destinationId` | `git-destination:manage` | Destination metadata |
+| PATCH | `/tenants/:tenantId/git-destinations/:destinationId` | `git-destination:manage` | Update destination |
+| DELETE | `/tenants/:tenantId/git-destinations/:destinationId` | `git-destination:manage` | Delete destination |
+| POST | `/tenants/:tenantId/git-destinations/:destinationId/test` | `git-destination:manage` | Test repository access |
+| POST | `/tenants/:tenantId/git-destinations/:destinationId/preview` | `git-destination:manage` | Preview encrypted document for a group |
+| POST | `/tenants/:tenantId/git-destinations/:destinationId/dry-run` | `git-destination:manage` | Alias for preview |
+| POST | `/tenants/:tenantId/git-destinations/:destinationId/sync` | `git-destination:manage` | Queue manual sync |
+| GET | `/tenants/:tenantId/git-destinations/:destinationId/sync-status` | `git-destination:manage` | Destination + outbox status |
+
+#### Git projection layout
+
+Each tenant may have one or more Git destinations. The destination owns the
+repository URL, branch, credentials and `basePath`. The tenant owns
+`syncLocation`, a directory relative to `basePath`. Each secret group owns
+`syncLocation`, a path relative to the tenant directory.
+
+```text
+<basePath>/<tenant.syncLocation>/tenant.yaml
+<basePath>/<tenant.syncLocation>/<secretGroup.syncLocation>.yaml
+```
+
+Defaults are `tenants/{{tenant.id}}` and `secret-groups/{{secretGroup.id}}`,
+so a default projection is:
+
+```text
+clusters/prod/tenants/<tenantId>/tenant.yaml
+clusters/prod/tenants/<tenantId>/secret-groups/<secretGroupId>.yaml
+```
+
+Tenant documents (`EncryptedTenant`) include the wrapped KEK versions needed by
+the stateless reverse-render endpoint. Secret-group documents
+(`EncryptedSecretGroup`) contain wrapped DEKs and ciphertext only. Deletions are
+projected as tombstones by default or removed according to the destination
+policy.
+
+#### Interactive API documentation
+
+Swagger UI is served at `/docs` and the OpenAPI JSON at `/docs-json`. The
+OpenAPI document is also importable into Postman as a collection. The
+authoritative implementation of the document lives in
+`src/openapi/openapi.document.ts`.
 
 ## 7. Git synchronization design
 
@@ -1283,13 +1364,11 @@ DATABASE_URL=postgresql://secret_service:replace-me@postgres:5432/secret_service
 DATABASE_SSL=true
 DATABASE_POOL_MAX=20
 
-AUTH_MODE=oidc
-OIDC_ISSUER_URL=https://identity.example.com/
-OIDC_AUDIENCE=secret-manager
-
-KEY_PROVIDER=local-wrapped
 PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key
-# Prefer a KMS/HSM provider in production.
+AUTH_JWT_SECRET_FILE=/run/secrets/auth-jwt-secret
+# Optional issuer/audience validation.
+# AUTH_JWT_ISSUER=clavis
+# AUTH_JWT_AUDIENCE=clavis-api
 
 GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-key
 
@@ -1302,7 +1381,7 @@ ROTATION_MAX_ATTEMPTS=10
 LOG_LEVEL=info
 ```
 
-Validate configuration at startup. Fail closed if required key-provider
+Validate configuration at startup. Fail closed if required key or JWT
 configuration is missing or malformed. Never log secret configuration
 values.
 
@@ -1311,7 +1390,7 @@ values.
 -   `GET /health/live`: process is alive; should not require
     database/KMS/Git availability.
 -   `GET /health/ready`: service can accept its assigned role's work;
-    verify PostgreSQL and required key-provider connectivity.
+    verify PostgreSQL and that required key files are readable.
 -   `GET /health/dependencies`: authenticated operational endpoint with
     sanitized dependency status, if needed.
 
@@ -1496,8 +1575,6 @@ src/
     providers/
       key-encryption-provider.interface.ts
       local-wrapped.provider.ts
-      aws-kms.provider.ts
-      vault-transit.provider.ts
   crypto/
     crypto.module.ts
     payload-crypto.service.ts

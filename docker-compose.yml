@@ -21,12 +21,13 @@ services:
     environment:
       DATABASE_URL: postgresql://clavis:replace-me@db:5432/clavis
       DATABASE_SSL: 'false'
-      KEY_PROVIDER: local-wrapped
       PLATFORM_ROOT_KEY_FILE: /run/secrets/platform_root_key
       AUTH_JWT_SECRET_FILE: /run/secrets/auth_jwt_secret
+      GIT_CREDENTIAL_ENCRYPTION_KEY_FILE: /run/secrets/git_credential_encryption_key
     secrets:
       - platform_root_key
       - auth_jwt_secret
+      - git_credential_encryption_key
     depends_on:
       db:
         condition: service_healthy
@@ -42,9 +43,9 @@ services:
       DATABASE_URL: postgresql://clavis:replace-me@db:5432/clavis
       DATABASE_SSL: 'false'
       DATABASE_POOL_MAX: 20
-      KEY_PROVIDER: local-wrapped
       PLATFORM_ROOT_KEY_FILE: /run/secrets/platform_root_key
       AUTH_JWT_SECRET_FILE: /run/secrets/auth_jwt_secret
+      GIT_CREDENTIAL_ENCRYPTION_KEY_FILE: /run/secrets/git_credential_encryption_key
       OUTBOX_POLL_INTERVAL_MS: 1000
       OUTBOX_BATCH_SIZE: 50
       WORKER_CONCURRENCY: 10
@@ -54,6 +55,7 @@ services:
     secrets:
       - platform_root_key
       - auth_jwt_secret
+      - git_credential_encryption_key
     depends_on:
       db:
         condition: service_healthy
@@ -65,6 +67,8 @@ secrets:
     file: ./secrets/platform-root-key
   auth_jwt_secret:
     file: ./secrets/auth-jwt-secret
+  git_credential_encryption_key:
+    file: ./secrets/git-credential-encryption-key
 
 volumes:
   pgdata:

@@ -1,0 +1,55 @@
+groups:
+  - name: clavis
+    rules:
+      - alert: ClavisDown
+        expr: up{job="clavis"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Clavis target is down
+          description: Prometheus cannot scrape a Clavis instance.
+
+      - alert: ClavisGitSyncDestinationFailures
+        expr: increase(clavis_git_sync_destination_failures_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Clavis Git sync destination failures
+          description: One or more Git destinations failed to sync in the last 10 minutes.
+
+      - alert: ClavisGitSyncEventFailureBurst
+        expr: increase(clavis_git_sync_events_total{outcome="failed"}[15m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Clavis Git sync event failure burst
+          description: More than five Git sync outbox events failed in 15 minutes.
+
+      - alert: ClavisRotationItemFailures
+        expr: increase(clavis_rotation_items_total{outcome="failed"}[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Clavis key rewrap failures
+          description: Key rotation items failed; check the rewrap job and key provider.
+
+      - alert: ClavisHighMemoryUsage
+        expr: process_resident_memory_bytes{job="clavis"} > 1500000000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Clavis memory usage is high
+          description: Resident memory is above 1.5 GiB for 15 minutes.
+
+      - alert: ClavisNoMetrics
+        expr: absent(up{job="clavis"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: No Clavis metrics
+          description: No Clavis scrape target is reporting metrics.
