@@ -1,0 +1,151 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { CurrentPrincipal, RequestId } from '../auth/decorators/current-principal.decorator.js';
+import { RequireScopes } from '../auth/decorators/require-scopes.decorator.js';
+import { AuthPrincipal } from '../auth/principal.js';
+import { SCOPES } from '../auth/scopes.js';
+import { normalizeIdempotencyKey } from '../idempotency/idempotency.service.js';
+import { CreateSecretGroupDto } from './dto/create-secret-group.dto.js';
+import {
+  KubernetesSecretRenderDto,
+  ListSecretGroupsQueryDto,
+} from './dto/list-secret-groups.query.dto.js';
+import { ReplaceSecretGroupPayloadDto } from './dto/replace-secret-group-payload.dto.js';
+import { UpdateSecretGroupMetadataDto } from './dto/update-secret-group-metadata.dto.js';
+import { SecretGroupResponse } from './secret-groups.mapper.js';
+import {
+  SecretGroupListResponse,
+  SecretGroupsService,
+} from './secret-groups.service.js';
+
+@Controller('tenants/:tenantId/secret-groups')
+export class SecretGroupsController {
+  constructor(private readonly secretGroupsService: SecretGroupsService) {}
+
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  @RequireScopes(SCOPES.SECRET_GROUP_CREATE)
+  create(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Body() dto: CreateSecretGroupDto,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @Headers('idempotency-key') idempotencyKeyHeader: string | undefined,
+    @RequestId() requestId: string | null,
+  ): Promise<SecretGroupResponse> {
+    const idempotencyKey = normalizeIdempotencyKey(idempotencyKeyHeader, false);
+    return this.secretGroupsService.create(tenantId, dto, principal, idempotencyKey, requestId);
+  }
+
+  @Get()
+  @RequireScopes(SCOPES.SECRET_GROUP_READ_METADATA)
+  list(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Query() query: ListSecretGroupsQueryDto,
+    @CurrentPrincipal() principal: AuthPrincipal,
+  ): Promise<SecretGroupListResponse> {
+    return this.secretGroupsService.list(tenantId, query, principal);
+  }
+
+  @Get(':secretGroupId')
+  @RequireScopes(SCOPES.SECRET_GROUP_READ_METADATA)
+  get(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @CurrentPrincipal() principal: AuthPrincipal,
+  ): Promise<SecretGroupResponse> {
+    return this.secretGroupsService.get(tenantId, secretGroupId, principal);
+  }
+
+  @Put(':secretGroupId')
+  @RequireScopes(SCOPES.SECRET_GROUP_UPDATE)
+  replacePayload(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @Body() dto: ReplaceSecretGroupPayloadDto,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @Headers('if-match') ifMatchHeader: string | undefined,
+    @RequestId() requestId: string | null,
+  ): Promise<SecretGroupResponse> {
+    return this.secretGroupsService.replacePayload(
+      tenantId,
+      secretGroupId,
+      dto,
+      principal,
+      ifMatchHeader,
+      requestId,
+    );
+  }
+
+  @Patch(':secretGroupId/metadata')
+  @RequireScopes(SCOPES.SECRET_GROUP_UPDATE)
+  updateMetadata(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @Body() dto: UpdateSecretGroupMetadataDto,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @Headers('if-match') ifMatchHeader: string | undefined,
+    @RequestId() requestId: string | null,
+  ): Promise<SecretGroupResponse> {
+    return this.secretGroupsService.updateMetadata(
+      tenantId,
+      secretGroupId,
+      dto,
+      principal,
+      ifMatchHeader,
+      requestId,
+    );
+  }
+
+  @Delete(':secretGroupId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequireScopes(SCOPES.SECRET_GROUP_DELETE)
+  async delete(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @RequestId() requestId: string | null,
+  ): Promise<void> {
+    await this.secretGroupsService.delete(tenantId, secretGroupId, principal, requestId);
+  }
+
+  @Post(':secretGroupId/kubernetes-secret')
+  @HttpCode(HttpStatus.OK)
+  @RequireScopes(SCOPES.SECRET_GROUP_READ_PLAINTEXT)
+  async renderKubernetesSecret(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @Body() dto: KubernetesSecretRenderDto,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @RequestId() requestId: string | null,
+    @Res() response: Response,
+  ): Promise<void> {
+    const result = await this.secretGroupsService.renderKubernetesSecret(
+      tenantId,
+      secretGroupId,
+      dto,
+      principal,
+      requestId,
+    );
+    response.setHeader('Cache-Control', 'no-store');
+    if (result.format === 'yaml') {
+      response.status(HttpStatus.OK).type('application/yaml; charset=utf-8').send(result.yaml);
+      return;
+    }
+    response.status(HttpStatus.OK).type('application/json; charset=utf-8').json(result.manifest);
+  }
+}
