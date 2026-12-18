@@ -26,18 +26,64 @@ changing the API.
 
 ## Core flow
 
-```text
-tenant + secret group
-        |
-        +--> PostgreSQL (authoritative encrypted store)
-        |        |
-        |        +--> Kubernetes Secret render
-        |        +--> plaintext read (privileged)
-        |
-        +--> optional Git projection (encrypted documents)
-                 |
-                 +--> reverse render (tenant + secret group from Git)
+Clavis has one authoritative encrypted store (PostgreSQL) and two delivery
+modes for Kubernetes Secrets:
+
+- **Without GitOps (direct):** render the Kubernetes Secret from PostgreSQL.
+- **With GitOps:** project encrypted documents to Git, then reverse-render those
+  committed documents without database access.
+
+### Normal operation: direct and GitOps delivery
+
+```mermaid
+flowchart LR
+  Operator["Operator / CI"] -->|"POST or PUT secret group<br/>plaintext + JWT"| API["Clavis API"]
+  API -->|"AES-256-GCM envelope encryption"| DB[("PostgreSQL<br/>authoritative encrypted store<br/>encrypted payloads + wrapped keys + audit")]
+  API -->|"transactional outbox event"| Outbox[("Outbox")]
+
+  subgraph Direct["Without GitOps: direct delivery"]
+    DB --> DirectRender["DB-backed render<br/>POST .../secret-groups/:id/kubernetes-secret"]
+    DirectRender -->|"Kubernetes Secret manifest<br/>JSON or YAML"| DirectApply["kubectl / CD job"]
+  end
+
+  subgraph GitOps["With GitOps: encrypted projection"]
+    Outbox --> Worker["Git sync worker"]
+    Worker -->|"EncryptedTenant + EncryptedSecretGroup<br/>wrapped keys + ciphertext only"| Git[("Git repository")]
+    Git -->|"committed tenant.yaml + secret-group.yaml"| ReverseRender["Reverse render<br/>POST /render/kubernetes-secret<br/>no database lookup"]
+    ReverseRender -->|"Kubernetes Secret manifest<br/>JSON or YAML"| GitOpsApply["GitOps / CI apply"]
+  end
+
+  DirectApply --> K8sSecret["Kubernetes Secret"]
+  GitOpsApply --> K8sSecret
+  K8sSecret --> Workload["Workload pod<br/>env or volume mount"]
 ```
+
+### Reverse flow from committed GitOps files
+
+```mermaid
+flowchart TB
+  subgraph GitFiles["Git repository (committed by Clavis)"]
+    TenantDoc["EncryptedTenant<br/>tenant metadata + wrapped KEK versions"]
+    GroupDoc["EncryptedSecretGroup<br/>wrapped DEK + nonce + ciphertext + auth tag"]
+  end
+
+  TenantDoc --> Fetch["CI job / Kubernetes Job / operator<br/>fetches committed files"]
+  GroupDoc --> Fetch
+  Fetch -->|"POST /api/v1/render/kubernetes-secret<br/>tenant + secretGroup + name + namespace"| Render["Clavis reverse renderer<br/>JWT + PLATFORM_ROOT_KEY_FILE"]
+  Render -->|"validate tenant/group, KEK version,<br/>unwrap DEK, decrypt payload"| Manifest["Kubernetes Secret manifest<br/>JSON or YAML"]
+  Manifest --> Apply["kubectl / GitOps / CI apply"]
+  Apply --> Secret["Kubernetes Secret"]
+  Secret --> Workload["Workload pod<br/>env or volume mount"]
+```
+
+The reverse-render endpoint does not read PostgreSQL. A GitOps controller such
+as Argo CD or Flux syncs Kubernetes manifests but does not decrypt Clavis
+documents itself, so a CI job, Kubernetes Job, or operator must call Clavis to
+produce the Secret manifest before it is applied.
+
+A privileged `GET /tenants/:tenantId/secret-groups/:secretGroupId/plaintext`
+endpoint is also available for direct plaintext reads from PostgreSQL; it is
+omitted above to keep the diagrams focused on Kubernetes Secret delivery.
 
 ## Status
 
