@@ -80,7 +80,8 @@ export function buildOpenApiDocument(): OpenAPIObject {
           scheme: 'bearer',
           bearerFormat: 'JWT',
           description:
-            'HS256 JWT signed with AUTH_JWT_SECRET_FILE. Claims: sub, scopes[], tenants[].',
+            'HS256 JWT signed with AUTH_JWT_SECRET_FILE. Claims: sub, scopes[], tenants[]. ' +
+            'In local development, generate it with ./scripts/generate-root-key.sh and paste the value from secrets/auth-jwt-token without a Bearer prefix.',
         },
       },
       parameters: {

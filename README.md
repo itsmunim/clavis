@@ -150,15 +150,19 @@ Git-to-database import. Those are future extensions.
 
 ## Configuration
 
-Copy `.env.example`, then generate the local secrets:
+Copy `.env.example`, then generate the local secrets and Swagger token:
 
 ```sh
-mkdir -p secrets
 ./scripts/generate-root-key.sh
 export PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key"
 export AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret"
 export GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key"
 ```
+
+The script writes a local JWT to `secrets/auth-jwt-token`. It has all local
+development scopes and access to every tenant (`tenants: ["*"]`), expires in 30
+days by default, and is for local use only. Rerun the script to refresh it. Set
+`AUTH_JWT_TOKEN_TTL_DAYS` to change the lifetime.
 
 Required database configuration is either:
 
@@ -198,6 +202,7 @@ images.
 ## Local development
 
 ```sh
+./scripts/generate-root-key.sh
 docker compose up -d postgres
 DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
   pnpm migration:run
@@ -211,6 +216,37 @@ GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key" 
 ```
 
 Open `http://localhost:3000/docs` to try the API.
+
+### Try the API with Swagger
+
+1. Copy the local token from `secrets/auth-jwt-token`:
+
+   ```sh
+   cat secrets/auth-jwt-token
+   # macOS: pbcopy < secrets/auth-jwt-token
+   ```
+
+2. Open `http://localhost:3000/docs`, choose **Authorize**, and paste the JWT.
+   Do not include the `Bearer` prefix; Swagger adds it.
+3. Call `POST /api/v1/tenants` with a body such as:
+
+   ```json
+   { "name": "acme" }
+   ```
+
+4. Use the returned `tenantId` to create a secret group:
+
+   ```json
+   { "name": "db-creds", "data": { "username": "app", "password": "new-s3cr3t" } }
+   ```
+
+Swagger persists the authorization in the browser after a page reload. For a
+curl check, use:
+
+```sh
+curl -sS http://localhost:3000/api/v1/tenants \
+  -H "Authorization: Bearer $(cat secrets/auth-jwt-token)"
+```
 
 ## Run the published image
 
@@ -327,6 +363,29 @@ Tokens are HS256 JWTs signed with `AUTH_JWT_SECRET_FILE`:
 
 The guard runs globally. `/health/live`, `/health/ready`, and `/metrics` are
 public. Tenant access is checked in addition to scopes.
+
+### Supported scopes
+
+The complete `scopes` list supported by the JWT guard is:
+
+| Scope | Grants |
+| --- | --- |
+| `tenant:create` | Create tenants |
+| `tenant:read` | Read tenant metadata and list tenant key versions |
+| `tenant:update` | Update tenant metadata and status |
+| `secret-group:create` | Create secret groups |
+| `secret-group:read-metadata` | Read/list secret-group metadata |
+| `secret-group:update` | Update, re-encrypt, or restore secret groups |
+| `secret-group:delete` | Delete secret groups |
+| `secret-group:read-plaintext` | Read plaintext and render Kubernetes Secrets |
+| `tenant-key:rotate` | Rotate a tenant's active KEK version |
+| `tenant-key:rewrap` | Start and monitor asynchronous rewrap jobs |
+| `tenant-key:retire` | Retire an old KEK version |
+| `git-destination:manage` | Create, update, test, and run tenant Git destinations |
+| `audit:read` | Reserved for audit-event read access |
+
+Use `tenants: ["*"]` for every tenant, or list specific tenant UUIDs to
+restrict access to those tenants only.
 
 ## API overview
 
