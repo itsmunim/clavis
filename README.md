@@ -1,6 +1,16 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Clavis logo" width="128" height="128">
+</p>
+
+<p align="center">
+  <a href="https://github.com/itsmunim/clavis/actions/workflows/ci.yml"><img src="https://github.com/itsmunim/clavis/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="docs/assets/coverage.svg" alt="Coverage">
+</p>
+
 # Clavis
 
-Clavis is a small, opinionated, multi-tenant secret manager for Kubernetes.
+**Clavis** is Latin for *key*. Clavis is a small, opinionated, multi-tenant
+secret manager for Kubernetes.
 
 - Secret groups are encrypted in PostgreSQL.
 - Tenants and secret groups can be projected to Git as encrypted documents.
@@ -335,6 +345,8 @@ references the version.
 | `pnpm lint` | ESLint |
 | `pnpm test` | Unit tests |
 | `pnpm test:integration` | Testcontainers integration tests |
+| `pnpm test:coverage` | Unit + integration tests, local coverage report, and badge update |
+| `pnpm coverage:badge` | Regenerate `docs/assets/coverage.svg` from `coverage/coverage-summary.json` |
 | `pnpm migration:run` | Run migrations |
 | `pnpm load:smoke` | Read-only HTTP load smoke |
 

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Clavis logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07111f"/>
+      <stop offset="1" stop-color="#0f766e"/>
+    </linearGradient>
+    <linearGradient id="key" gradientUnits="userSpaceOnUse" x1="30" y1="35" x2="115" y2="90">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#99f6e4"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#bg)"/>
+  <path d="M53.66 45.35 A 22 22 0 1 0 63.79 67.06" fill="none" stroke="url(#key)" stroke-width="12" stroke-linecap="round"/>
+  <path d="M64 67h50" fill="none" stroke="url(#key)" stroke-width="11" stroke-linecap="round"/>
+  <path d="M95 67v15M110 67v10" fill="none" stroke="url(#key)" stroke-width="10.5" stroke-linecap="round"/>
+</svg>
