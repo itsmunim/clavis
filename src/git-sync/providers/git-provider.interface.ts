@@ -20,7 +20,10 @@ export interface GitDestinationRuntimeConfig {
 export interface GitRemoteFile {
   exists: boolean;
   content: string | null;
+  /** Provider revision used for optimistic concurrency (blob SHA or last commit ID). */
   sha: string | null;
+  /** SHA-256 hash of the remote content, or null when the file does not exist. */
+  hash: string | null;
 }
 
 export interface GitConnectionTestResult {

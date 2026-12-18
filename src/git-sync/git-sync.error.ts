@@ -3,6 +3,7 @@ export class GitSyncError extends Error {
     readonly code: string,
     message: string,
     readonly retryable = false,
+    readonly status?: number,
   ) {
     super(message);
     this.name = 'GitSyncError';

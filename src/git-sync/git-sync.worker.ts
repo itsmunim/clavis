@@ -20,6 +20,7 @@ import {
 import { GitSyncError } from './git-sync.error.js';
 import { GitProviderRegistry } from './providers/git-providers.module.js';
 import { buildTombstoneDocument, renderGitDocument } from './render.js';
+import { deleteGitFileWithRetry, writeGitFileWithRetry } from './write-with-retry.js';
 import {
   buildProjectionPath,
   buildTenantProjectionPath,
@@ -121,8 +122,10 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       const claimedResult = await this.dataSource.query(
         `WITH next_events AS (
            SELECT id FROM outbox_events
-            WHERE status = 'PENDING'
-              AND available_at <= now()
+            WHERE (
+              (status = 'PENDING' AND available_at <= now())
+              OR (status = 'PROCESSING' AND locked_until < now())
+            )
             ORDER BY created_at ASC, id ASC
             LIMIT $1
             FOR UPDATE SKIP LOCKED
@@ -248,7 +251,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     const errors: DestinationError[] = [];
     for (const destination of destinations) {
       try {
-        const commitSha = await sync(destination);
+        const commitSha = await this.withDestinationLock(destination, () => sync(destination));
         await this.destinations.update(destination.id, {
           status: destination.status === 'ERROR' ? 'ACTIVE' : destination.status,
           lastErrorCode: null,
@@ -294,6 +297,23 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     return 'failed';
   }
 
+  private async withDestinationLock<T>(
+    destination: GitDestinationEntity,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const target = [
+      destination.provider,
+      destination.apiBaseUrl ?? '',
+      `${destination.repositoryOwnerOrGroup}/${destination.repositoryName}`.toLowerCase(),
+      destination.branch,
+    ].join(':');
+    const lockKey = `clavis:git-destination:${target}`;
+    return this.dataSource.transaction(async (manager) => {
+      await manager.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [lockKey]);
+      return work();
+    });
+  }
+
   private async syncTenantDestination(
     destination: GitDestinationEntity,
     tenant: TenantEntity,
@@ -316,18 +336,13 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       outputTemplate: null,
       fileExtension: destination.fileExtension,
     });
-    const remote = await provider.readFile(config, path);
-    if (remote.exists && remote.content === content) {
-      return null;
-    }
-    const written = await provider.writeFile(
+    return writeGitFileWithRetry({
+      provider,
       config,
       path,
       content,
-      `chore(clavis): sync tenant ${tenant.id}`,
-      remote,
-    );
-    return written.sha ?? null;
+      commitMessage: `chore(clavis): sync tenant ${tenant.id}`,
+    });
   }
 
   private async syncDestination(
@@ -361,31 +376,22 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
         outputTemplate: destination.outputTemplate,
         fileExtension: destination.fileExtension,
       });
-      const remote = await provider.readFile(config, path);
-      if (remote.exists && remote.content === content) {
-        return null;
-      }
-      const written = await provider.writeFile(
+      return writeGitFileWithRetry({
+        provider,
         config,
         path,
         content,
-        `chore(clavis): sync secret group ${group.id} revision ${group.revision}`,
-        remote,
-      );
-      return written.sha ?? null;
+        commitMessage: `chore(clavis): sync secret group ${group.id} revision ${group.revision}`,
+      });
     }
 
-    const remote = await provider.readFile(config, path);
     if (destination.deletionPolicy === 'DELETE') {
-      if (!remote.exists) {
-        return null;
-      }
-      await provider.deleteFile(
+      await deleteGitFileWithRetry({
+        provider,
         config,
         path,
-        `chore(clavis): delete secret group ${group.id}`,
-        remote,
-      );
+        commitMessage: `chore(clavis): delete secret group ${group.id}`,
+      });
       return null;
     }
 
@@ -400,17 +406,13 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       outputTemplate: destination.outputTemplate,
       fileExtension: destination.fileExtension,
     });
-    if (remote.exists && remote.content === content) {
-      return null;
-    }
-    const written = await provider.writeFile(
+    return writeGitFileWithRetry({
+      provider,
       config,
       path,
       content,
-      `chore(clavis): tombstone secret group ${group.id} revision ${group.revision}`,
-      remote,
-    );
-    return written.sha ?? null;
+      commitMessage: `chore(clavis): tombstone secret group ${group.id} revision ${group.revision}`,
+    });
   }
 
   private async completeEvent(eventId: string): Promise<void> {

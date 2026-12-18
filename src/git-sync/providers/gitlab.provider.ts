@@ -8,11 +8,13 @@ import {
   GitWriteResult,
 } from './git-provider.interface.js';
 import { requestJson } from './provider-http.js';
+import { hashRemoteContent } from './remote-file-hash.js';
 
 interface GitLabFileResponse {
   content?: string;
   encoding?: string;
   blob_id?: string;
+  last_commit_id?: string;
 }
 
 const GITLAB_API = 'https://gitlab.com/api/v4';
@@ -152,17 +154,18 @@ export class GitLabProvider implements GitSyncProvider {
       [404],
     );
     if (!data) {
-      return { exists: false, content: null, sha: null };
+      return { exists: false, content: null, sha: null, hash: null };
     }
     const file = data as GitLabFileResponse;
+    const sha = file.last_commit_id ?? file.blob_id ?? null;
     if (!file.content) {
-      return { exists: true, content: null, sha: file.blob_id ?? null };
+      return { exists: true, content: null, sha, hash: null };
     }
     const content =
       file.encoding === 'base64'
         ? Buffer.from(file.content, 'base64').toString('utf8')
         : file.content;
-    return { exists: true, content, sha: file.blob_id ?? null };
+    return { exists: true, content, sha, hash: hashRemoteContent(content) };
   }
 
   async writeFile(
@@ -177,22 +180,45 @@ export class GitLabProvider implements GitSyncProvider {
       await this.ensureSyncBranch(config);
       branch = this.syncBranch(config);
     }
-    const data = (await this.request(config, 'POST', '/repository/commits', {
-      branch,
-      commit_message: commitMessage,
-      actions: [
-        {
-          action: existing.exists ? 'update' : 'create',
-          file_path: path,
-          content,
-          encoding: 'text',
-        },
-      ],
-    })) as { id?: string } | null;
+    let data: { id?: string } | null;
+    try {
+      data = (await this.request(config, 'POST', '/repository/commits', {
+        branch,
+        commit_message: commitMessage,
+        actions: [
+          {
+            action: existing.exists ? 'update' : 'create',
+            file_path: path,
+            content,
+            encoding: 'text',
+            ...(existing.exists && existing.sha ? { last_commit_id: existing.sha } : {}),
+          },
+        ],
+      })) as { id?: string } | null;
+    } catch (error) {
+      throw this.mapConflict(error);
+    }
     if (config.syncMode !== 'DIRECT_COMMIT') {
       await this.ensureMergeRequest(config);
     }
     return { sha: data?.id ?? null };
+  }
+
+  private mapConflict(error: unknown): unknown {
+    if (
+      error instanceof GitSyncError &&
+      (error.status === 409 ||
+        (error.status === 400 &&
+          /changed since you started editing|already exists/i.test(error.message)))
+    ) {
+      return new GitSyncError(
+        'CONFLICT',
+        'GitLab file changed while it was being written',
+        true,
+        error.status,
+      );
+    }
+    return error;
   }
 
   async deleteFile(
@@ -213,13 +239,16 @@ export class GitLabProvider implements GitSyncProvider {
       await this.request(config, 'POST', '/repository/commits', {
         branch,
         commit_message: commitMessage,
-        actions: [{ action: 'delete', file_path: path }],
+        actions: [
+          {
+            action: 'delete',
+            file_path: path,
+            ...(existing.sha ? { last_commit_id: existing.sha } : {}),
+          },
+        ],
       });
     } catch (error) {
-      if (error instanceof GitSyncError && error.code === 'REMOTE_REJECTED') {
-        return;
-      }
-      throw error;
+      throw this.mapConflict(error);
     }
     if (config.syncMode !== 'DIRECT_COMMIT') {
       await this.ensureMergeRequest(config);

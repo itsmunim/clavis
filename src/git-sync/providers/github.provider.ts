@@ -8,6 +8,7 @@ import {
   GitWriteResult,
 } from './git-provider.interface.js';
 import { encodePathSegments, requestJson } from './provider-http.js';
+import { hashRemoteContent } from './remote-file-hash.js';
 
 interface GitHubContentResponse {
   sha?: string;
@@ -146,17 +147,17 @@ export class GitHubProvider implements GitSyncProvider {
       [404],
     );
     if (!data || Array.isArray(data)) {
-      return { exists: false, content: null, sha: null };
+      return { exists: false, content: null, sha: null, hash: null };
     }
     const file = data as GitHubContentResponse;
     if (!file.content) {
-      return { exists: true, content: null, sha: file.sha ?? null };
+      return { exists: true, content: null, sha: file.sha ?? null, hash: null };
     }
     const content =
       file.encoding === 'base64'
         ? Buffer.from(file.content.replace(/\s+/g, ''), 'base64').toString('utf8')
         : file.content;
-    return { exists: true, content, sha: file.sha ?? null };
+    return { exists: true, content, sha: file.sha ?? null, hash: hashRemoteContent(content) };
   }
 
   async writeFile(
@@ -171,16 +172,36 @@ export class GitHubProvider implements GitSyncProvider {
       await this.ensureSyncBranch(config);
       branch = this.syncBranch(config);
     }
-    const data = (await this.request(config, 'PUT', `/contents/${encodePathSegments(path)}`, {
-      message: commitMessage,
-      content: Buffer.from(content, 'utf8').toString('base64'),
-      branch,
-      ...(existing.exists && existing.sha ? { sha: existing.sha } : {}),
-    })) as { content?: { sha?: string } } | null;
+    let data: { content?: { sha?: string } } | null;
+    try {
+      data = (await this.request(config, 'PUT', `/contents/${encodePathSegments(path)}`, {
+        message: commitMessage,
+        content: Buffer.from(content, 'utf8').toString('base64'),
+        branch,
+        ...(existing.exists && existing.sha ? { sha: existing.sha } : {}),
+      })) as { content?: { sha?: string } } | null;
+    } catch (error) {
+      throw this.mapConflict(error);
+    }
     if (config.syncMode !== 'DIRECT_COMMIT') {
       await this.ensurePullRequest(config);
     }
     return { sha: data?.content?.sha ?? null };
+  }
+
+  private mapConflict(error: unknown): unknown {
+    if (
+      error instanceof GitSyncError &&
+      (error.status === 409 || (error.status === 422 && /sha/i.test(error.message)))
+    ) {
+      return new GitSyncError(
+        'CONFLICT',
+        'GitHub file changed while it was being written',
+        true,
+        error.status,
+      );
+    }
+    return error;
   }
 
   async deleteFile(
@@ -212,11 +233,15 @@ export class GitHubProvider implements GitSyncProvider {
     if (!sha) {
       return;
     }
-    await this.request(config, 'DELETE', `/contents/${encodePathSegments(path)}`, {
-      message: commitMessage,
-      sha,
-      branch,
-    });
+    try {
+      await this.request(config, 'DELETE', `/contents/${encodePathSegments(path)}`, {
+        message: commitMessage,
+        sha,
+        branch,
+      });
+    } catch (error) {
+      throw this.mapConflict(error);
+    }
     if (config.syncMode !== 'DIRECT_COMMIT') {
       await this.ensurePullRequest(config);
     }

@@ -407,4 +407,42 @@ describe('Key rotation and Git sync (integration)', () => {
     expect(fakeGitHub.files.get(path)?.content).toContain('kind: EncryptedSecretGroupTombstone');
     expect(fakeGitHub.commits).toHaveLength(commitsAfterFirstSync + 1);
   });
+
+  it('reclaims expired PROCESSING git sync events', async () => {
+    await api()
+      .patch(`/api/v1/tenants/${tenantId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'acme-renamed' })
+      .expect(200);
+
+    const events: Array<{ id: string }> = await migrationDataSource.query(
+      `SELECT id FROM outbox_events
+        WHERE tenant_id = $1 AND aggregate_type = 'tenant' AND status = 'PENDING'
+        ORDER BY created_at DESC
+        LIMIT 1`,
+      [tenantId],
+    );
+    expect(events[0]?.id).toBeTruthy();
+    const eventId = events[0]!.id;
+    await migrationDataSource.query(
+      `UPDATE outbox_events
+          SET status = 'PROCESSING',
+              locked_by = 'dead-worker',
+              locked_until = now() - interval '1 minute'
+        WHERE id = $1`,
+      [eventId],
+    );
+
+    const gitWorker = app.get(GitSyncWorkerService);
+    const result = await gitWorker.processOnce();
+    expect(result.completed).toBeGreaterThanOrEqual(1);
+
+    const rows: Array<{ status: string }> = await migrationDataSource.query(
+      `SELECT status FROM outbox_events WHERE id = $1`,
+      [eventId],
+    );
+    expect(rows[0]?.status).toBe('COMPLETED');
+    const tenantPath = `clusters/prod/tenants/${tenantId}/tenant.yaml`;
+    expect(fakeGitHub.files.get(tenantPath)?.content).toContain('acme-renamed');
+  });
 });

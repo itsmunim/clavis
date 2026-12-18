@@ -48,18 +48,22 @@ export async function requestJson(
         rateLimited ? 'RATE_LIMITED' : 'AUTH_FAILED',
         message.slice(0, 300),
         rateLimited,
+        response.status,
       );
     }
     if (response.status === 429) {
-      throw new GitSyncError('RATE_LIMITED', 'Git provider rate limit exceeded', true);
+      throw new GitSyncError('RATE_LIMITED', 'Git provider rate limit exceeded', true, response.status);
     }
     if (response.status === 404) {
-      throw new GitSyncError('NOT_FOUND', 'Git provider resource was not found', false);
+      throw new GitSyncError('NOT_FOUND', 'Git provider resource was not found', false, response.status);
+    }
+    if (response.status === 409) {
+      throw new GitSyncError('CONFLICT', message.slice(0, 300), true, response.status);
     }
     if (response.status >= 500) {
-      throw new GitSyncError('REMOTE_ERROR', message.slice(0, 300), true);
+      throw new GitSyncError('REMOTE_ERROR', message.slice(0, 300), true, response.status);
     }
-    throw new GitSyncError('REMOTE_REJECTED', message.slice(0, 300), false);
+    throw new GitSyncError('REMOTE_REJECTED', message.slice(0, 300), false, response.status);
   }
   return { status: response.status, data };
 }
