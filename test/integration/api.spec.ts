@@ -227,7 +227,7 @@ describe('Tenant and secret-group API (integration)', () => {
     expect(yaml.text).toContain('password:');
   });
 
-  it('records audit and outbox events', async () => {
+  it('records audit events and defers Git outbox until a destination exists', async () => {
     const audit: { operation: string }[] = await migrationDataSource.query(
       `SELECT operation FROM audit_events WHERE tenant_id = $1 ORDER BY created_at`,
       [tenantId],
@@ -245,9 +245,7 @@ describe('Tenant and secret-group API (integration)', () => {
       `SELECT event_type FROM outbox_events WHERE tenant_id = $1`,
       [tenantId],
     );
-    expect(outbox.map((row) => row.event_type)).toEqual(
-      expect.arrayContaining(['SECRET_GROUP_CREATED', 'SECRET_GROUP_UPDATED']),
-    );
+    expect(outbox).toEqual([]);
   });
 
   it('renders a Kubernetes Secret from exported Git config documents', async () => {

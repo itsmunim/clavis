@@ -291,7 +291,7 @@ describe('Key rotation and Git sync (integration)', () => {
       `SELECT payload FROM outbox_events WHERE tenant_id = $1 AND aggregate_id = $2`,
       [tenantId, secretGroupId],
     );
-    expect(rewrapEvents.some((event) => event.payload.change === 'rewrap')).toBe(true);
+    expect(rewrapEvents).toEqual([]);
 
     const retired = await api()
       .post(`/api/v1/tenants/${tenantId}/keys/1/retire`)
@@ -368,7 +368,7 @@ describe('Key rotation and Git sync (integration)', () => {
       .post(`/api/v1/tenants/${tenantId}/git-destinations/${destinationId}/sync`)
       .set('Authorization', `Bearer ${token}`)
       .expect(202);
-    expect(queued.body).toEqual({ status: 'QUEUED', destinationId, queued: 1 });
+    expect(queued.body).toEqual({ status: 'QUEUED', destinationId, queued: 2 });
 
     const gitWorker = app.get(GitSyncWorkerService);
     const first = await gitWorker.processOnce();

@@ -22,8 +22,10 @@ export class GitDestinationRepository {
     return this.repo().find({ where: { tenantId }, order: { createdAt: 'ASC' } });
   }
 
-  insert(entity: GitDestinationEntity): Promise<void> {
-    return this.repo().insert(entity as unknown as QueryDeepPartialEntity<GitDestinationEntity>).then(() => undefined);
+  insert(entity: GitDestinationEntity, manager?: EntityManager): Promise<void> {
+    return this.repo(manager)
+      .insert(entity as unknown as QueryDeepPartialEntity<GitDestinationEntity>)
+      .then(() => undefined);
   }
 
   async update(

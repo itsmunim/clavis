@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../audit/audit.service.js';
 import type {
   AuthPrincipal,
@@ -215,25 +215,31 @@ export class GitDestinationsService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.repository.insert(entity);
-    await this.audit.record({
-      tenantId,
-      actorId: principal.subject,
-      operation: 'git_destination.created',
-      resourceType: 'git_destination',
-      resourceId: destinationId,
-      requestId,
-      outcome: 'SUCCESS',
-      metadata: {
-        provider,
-        displayName: entity.displayName,
-        repositoryOwnerOrGroup: entity.repositoryOwnerOrGroup,
-        repositoryName: entity.repositoryName,
-        branch: entity.branch,
-        basePath: entity.basePath,
-        syncMode,
-        deletionPolicy: entity.deletionPolicy,
-      },
+    await this.dataSource.transaction(async (manager) => {
+      await this.repository.insert(entity, manager);
+      await this.enqueueSyncForDestination(manager, tenantId, destinationId, 'destination_created');
+      await this.audit.record(
+        {
+          tenantId,
+          actorId: principal.subject,
+          operation: 'git_destination.created',
+          resourceType: 'git_destination',
+          resourceId: destinationId,
+          requestId,
+          outcome: 'SUCCESS',
+          metadata: {
+            provider,
+            displayName: entity.displayName,
+            repositoryOwnerOrGroup: entity.repositoryOwnerOrGroup,
+            repositoryName: entity.repositoryName,
+            branch: entity.branch,
+            basePath: entity.basePath,
+            syncMode,
+            deletionPolicy: entity.deletionPolicy,
+          },
+        },
+        manager,
+      );
     });
     return toGitDestinationResponse(entity);
   }
@@ -486,28 +492,12 @@ export class GitDestinationsService {
     await this.requireActiveTenant(tenantId);
     const destination = await this.requireDestination(tenantId, id);
     const queued = await this.dataSource.transaction(async (manager) => {
-      const groups = (await manager.query(
-        `SELECT id, revision, payload_version
-           FROM secret_groups
-          WHERE tenant_id = $1 AND status = 'ACTIVE'
-          ORDER BY id ASC`,
-        [tenantId],
-      )) as Array<{ id: string; revision: number; payload_version: number }>;
-      for (const group of groups) {
-        await this.outbox.enqueue(manager, {
-          aggregateType: 'secret_group',
-          aggregateId: group.id,
-          tenantId,
-          eventType: 'SECRET_GROUP_UPDATED',
-          payload: {
-            secretGroupId: group.id,
-            revision: Number(group.revision),
-            payloadVersion: Number(group.payload_version),
-            change: 'manual-sync',
-            destinationId: destination.id,
-          },
-        });
-      }
+      const count = await this.enqueueSyncForDestination(
+        manager,
+        tenantId,
+        destination.id,
+        'manual-sync',
+      );
       await this.audit.record(
         {
           tenantId,
@@ -517,11 +507,11 @@ export class GitDestinationsService {
           resourceId: id,
           requestId,
           outcome: 'SUCCESS',
-          metadata: { queued: groups.length },
+          metadata: { queued: count },
         },
         manager,
       );
-      return groups.length;
+      return count;
     });
     return { status: 'QUEUED', destinationId: id, queued };
   }
@@ -595,6 +585,44 @@ export class GitDestinationsService {
       deletionPolicy: destination.deletionPolicy as GitDeletionPolicy,
       credential,
     };
+  }
+
+  private async enqueueSyncForDestination(
+    manager: EntityManager,
+    tenantId: string,
+    destinationId: string,
+    change: string,
+  ): Promise<number> {
+    await this.outbox.enqueue(manager, {
+      aggregateType: 'tenant',
+      aggregateId: tenantId,
+      tenantId,
+      eventType: 'TENANT_UPDATED',
+      payload: { tenantId, change, destinationId },
+    });
+    const groups = (await manager.query(
+      `SELECT id, revision, payload_version
+         FROM secret_groups
+        WHERE tenant_id = $1 AND status = 'ACTIVE'
+        ORDER BY id ASC`,
+      [tenantId],
+    )) as Array<{ id: string; revision: number; payload_version: number }>;
+    for (const group of groups) {
+      await this.outbox.enqueue(manager, {
+        aggregateType: 'secret_group',
+        aggregateId: group.id,
+        tenantId,
+        eventType: 'SECRET_GROUP_UPDATED',
+        payload: {
+          secretGroupId: group.id,
+          revision: Number(group.revision),
+          payloadVersion: Number(group.payload_version),
+          change,
+          destinationId,
+        },
+      });
+    }
+    return groups.length + 1;
   }
 
   private async requireTenant(tenantId: string): Promise<GitDestinationTenantRow> {

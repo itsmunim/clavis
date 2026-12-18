@@ -6,7 +6,18 @@ import { OutboxEventEntity } from './entities/outbox-event.entity.js';
 
 @Injectable()
 export class OutboxService {
-  async enqueue(manager: EntityManager, input: EnqueueOutboxInput): Promise<void> {
+  async enqueue(manager: EntityManager, input: EnqueueOutboxInput): Promise<boolean> {
+    const destinations: unknown[] = await manager.query(
+      `SELECT 1
+         FROM git_destinations
+        WHERE tenant_id = $1
+          AND status IN ('ACTIVE', 'ERROR')
+        LIMIT 1`,
+      [input.tenantId],
+    );
+    if (destinations.length === 0) {
+      return false;
+    }
     const now = new Date();
     await manager.getRepository(OutboxEventEntity).insert({
       id: randomUUID(),
@@ -24,5 +35,6 @@ export class OutboxService {
       lastErrorCode: null,
       completedAt: null,
     } as unknown as QueryDeepPartialEntity<OutboxEventEntity>);
+    return true;
   }
 }
