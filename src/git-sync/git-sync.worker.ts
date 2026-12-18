@@ -167,30 +167,54 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (event.aggregate_type === 'tenant') {
-      const tenant = await this.dataSource.getRepository(TenantEntity).findOne({
-        where: { id: event.aggregate_id },
+      return this.syncDestinations(event, destinations, async (destination) => {
+        const state = await this.loadTenantProjectionState(event.aggregate_id);
+        if (!state) {
+          return null;
+        }
+        return this.syncTenantDestination(destination, state.tenant, state.keyVersions);
       });
-      if (!tenant) {
-        await this.completeEvent(event.id);
-        return 'completed';
-      }
-      const keyVersions = await this.keyVersions.listByTenant(tenant.id);
-      return this.syncDestinations(event, destinations, (destination) =>
-        this.syncTenantDestination(destination, tenant, keyVersions),
-      );
     }
 
+    return this.syncDestinations(event, destinations, async (destination) => {
+      const state = await this.loadSecretGroupProjectionState(
+        event.tenant_id,
+        event.aggregate_id,
+      );
+      if (!state) {
+        return null;
+      }
+      return this.syncDestination(destination, state.tenant, state.group);
+    });
+  }
+
+  private async loadTenantProjectionState(
+    tenantId: string,
+  ): Promise<{ tenant: TenantEntity; keyVersions: TenantKeyVersionEntity[] } | null> {
+    const tenant = await this.dataSource.getRepository(TenantEntity).findOne({
+      where: { id: tenantId },
+    });
+    if (!tenant) {
+      return null;
+    }
+    const keyVersions = await this.keyVersions.listByTenant(tenant.id);
+    return { tenant, keyVersions };
+  }
+
+  private async loadSecretGroupProjectionState(
+    tenantId: string,
+    groupId: string,
+  ): Promise<{ tenant: GitSyncTenantRow; group: SecretGroupEntity } | null> {
     const group = await this.dataSource.getRepository(SecretGroupEntity).findOne({
-      where: { id: event.aggregate_id, tenantId: event.tenant_id },
+      where: { id: groupId, tenantId },
     });
     if (!group) {
-      await this.completeEvent(event.id);
-      return 'completed';
+      return null;
     }
 
     const tenantRows = (await this.dataSource.query(
       `SELECT id, name, metadata, sync_location, status FROM tenants WHERE id = $1`,
-      [event.tenant_id],
+      [tenantId],
     )) as Array<{
       id: string;
       name: string;
@@ -200,20 +224,18 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     }>;
     const tenantRow = tenantRows[0];
     if (!tenantRow) {
-      await this.completeEvent(event.id);
-      return 'completed';
+      return null;
     }
-    const tenant: GitSyncTenantRow = {
-      id: tenantRow.id,
-      name: tenantRow.name,
-      metadata: tenantRow.metadata,
-      syncLocation: tenantRow.sync_location,
-      status: tenantRow.status,
+    return {
+      tenant: {
+        id: tenantRow.id,
+        name: tenantRow.name,
+        metadata: tenantRow.metadata,
+        syncLocation: tenantRow.sync_location,
+        status: tenantRow.status,
+      },
+      group,
     };
-
-    return this.syncDestinations(event, destinations, (destination) =>
-      this.syncDestination(destination, tenant, group),
-    );
   }
 
   private async syncDestinations(

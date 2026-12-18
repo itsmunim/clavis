@@ -64,6 +64,13 @@ export interface StartRewrapResponse {
   status: 'QUEUED';
 }
 
+export interface GitProjectionCounts {
+  pending: number;
+  processing: number;
+  completed: number;
+  dead: number;
+}
+
 export interface RewrapJobResponse {
   jobId: string;
   tenantId: string;
@@ -79,6 +86,7 @@ export interface RewrapJobResponse {
   completedAt: string | null;
   updatedAt: string;
   lastErrorSummary: string | null;
+  gitProjection: GitProjectionCounts;
 }
 
 export interface RotationClaimedJobRow {

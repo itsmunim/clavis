@@ -672,7 +672,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
       '/api/v1/tenants/{tenantId}/keys/{version}/retire': {
         post: {
           tags: ['Key rotation'],
-          summary: 'Disable an old key version after reference checks',
+          summary: 'Disable an old key version after reference and Git projection checks',
           parameters: [
             { $ref: '#/components/parameters/TenantId' },
             { $ref: '#/components/parameters/KeyVersion' },
@@ -732,7 +732,23 @@ export function buildOpenApiDocument(): OpenAPIObject {
             { $ref: '#/components/parameters/JobId' },
           ],
           responses: {
-            '200': jsonResponse('Rewrap job', { type: 'object', additionalProperties: true }),
+            '200': jsonResponse('Rewrap job', {
+              type: 'object',
+              properties: {
+                jobId: { type: 'string', format: 'uuid' },
+                status: { type: 'string' },
+                gitProjection: {
+                  type: 'object',
+                  properties: {
+                    pending: { type: 'integer' },
+                    processing: { type: 'integer' },
+                    completed: { type: 'integer' },
+                    dead: { type: 'integer' },
+                  },
+                },
+              },
+              additionalProperties: true,
+            }),
             '401': errorResponse,
             '403': errorResponse,
             '404': errorResponse,

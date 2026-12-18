@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import type {
   AuthPrincipal,
+  GitProjectionCounts,
   KeyEncryptionProvider,
   KeyVersionResponse,
   RewrapJobResponse,
@@ -36,6 +37,30 @@ function toIso(value: Date | string): string {
 
 function toIsoOrNull(value: Date | string | null): string | null {
   return value === null ? null : toIso(value);
+}
+
+function toGitProjectionCounts(
+  rows: Array<{ status: string; count: string }>,
+): GitProjectionCounts {
+  const counts: GitProjectionCounts = {
+    pending: 0,
+    processing: 0,
+    completed: 0,
+    dead: 0,
+  };
+  for (const row of rows) {
+    const count = Number(row.count);
+    if (row.status === 'PENDING') {
+      counts.pending += count;
+    } else if (row.status === 'PROCESSING') {
+      counts.processing += count;
+    } else if (row.status === 'COMPLETED') {
+      counts.completed += count;
+    } else if (row.status === 'DEAD') {
+      counts.dead += count;
+    }
+  }
+  return counts;
 }
 
 @Injectable()
@@ -129,7 +154,7 @@ export class RotationService {
         const remaining: Array<{ count: string }> = await manager.query(
           `SELECT count(*)::text AS count
              FROM secret_groups
-            WHERE tenant_id = $1 AND status = 'ACTIVE' AND kek_version <> $2`,
+            WHERE tenant_id = $1 AND status IN ('ACTIVE', 'DELETED') AND kek_version <> $2`,
           [tenantId, nextVersion],
         );
         const rewrapRequired = Number(remaining[0]?.count ?? '0') > 0;
@@ -267,6 +292,26 @@ export class RotationService {
         throw new ConflictException('Key version is still referenced by secret groups');
       }
 
+      const unfinishedGitEvents: Array<{ status: string; count: string }> = await manager.query(
+        `SELECT status, count(*)::text AS count
+           FROM outbox_events
+          WHERE tenant_id = $1
+            AND aggregate_type = 'secret_group'
+            AND status <> 'COMPLETED'
+          GROUP BY status`,
+        [tenantId],
+      );
+      const gitProjection = toGitProjectionCounts(unfinishedGitEvents);
+      if (gitProjection.pending + gitProjection.processing + gitProjection.dead > 0) {
+        throw new ConflictException({
+          statusCode: HttpStatus.CONFLICT,
+          error: 'Conflict',
+          code: 'GIT_PROJECTION_PENDING',
+          message: 'Key version cannot be retired until pending Git sync events complete',
+          gitProjection,
+        });
+      }
+
       try {
         await this.keyProvider.disableTenantKey({ tenantId, version });
       } catch (error) {
@@ -377,7 +422,15 @@ export class RotationService {
     if (!job) {
       throw new NotFoundException('Rewrap job not found');
     }
-    return this.toJobResponse(job);
+    const projectionRows: Array<{ status: string; count: string }> =
+      await this.dataSource.query(
+        `SELECT status, count(*)::text AS count
+           FROM outbox_events
+          WHERE tenant_id = $1 AND payload->>'jobId' = $2
+          GROUP BY status`,
+        [tenantId, jobId],
+      );
+    return this.toJobResponse(job, toGitProjectionCounts(projectionRows));
   }
 
   private async createRewrapJob(
@@ -392,7 +445,7 @@ export class RotationService {
     const groups: Array<{ id: string; kek_version: number }> = await manager.query(
       `SELECT id, kek_version
          FROM secret_groups
-        WHERE tenant_id = $1 AND status = 'ACTIVE' AND kek_version <> $2
+        WHERE tenant_id = $1 AND status IN ('ACTIVE', 'DELETED') AND kek_version <> $2
         ORDER BY id`,
       [input.tenantId, input.targetKekVersion],
     );
@@ -473,7 +526,7 @@ export class RotationService {
     return tenant;
   }
 
-  private toJobResponse(job: RotationJobRow): RewrapJobResponse {
+  private toJobResponse(job: RotationJobRow, gitProjection: GitProjectionCounts): RewrapJobResponse {
     return {
       jobId: job.id,
       tenantId: job.tenant_id,
@@ -489,6 +542,7 @@ export class RotationService {
       completedAt: toIsoOrNull(job.completed_at),
       updatedAt: toIso(job.updated_at),
       lastErrorSummary: job.last_error_summary,
+      gitProjection,
     };
   }
 }

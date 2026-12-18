@@ -10,10 +10,17 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { PostgreSqlContainer, StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { SignJWT } from 'jose';
 import request from 'supertest';
+import { parse as parseYaml } from 'yaml';
 import { DataSource } from 'typeorm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AppConfigService } from '../../src/common/config/app-config.service.js';
 import { createDataSource } from '../../src/database/data-source-options.js';
+import { GitDestinationRepository } from '../../src/git-destinations/git-destination.repository.js';
+import { GitDestinationsService } from '../../src/git-destinations/git-destinations.service.js';
+import { GitProviderRegistry } from '../../src/git-sync/providers/git-providers.module.js';
 import { GitSyncWorkerService } from '../../src/git-sync/git-sync.worker.js';
+import { TenantKeyVersionRepository } from '../../src/key-management/tenant-key-version.repository.js';
+import { MetricsService } from '../../src/metrics/metrics.service.js';
 import { RotationWorkerService } from '../../src/rotation/rotation.worker.js';
 
 const authSecret = '0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -23,12 +30,46 @@ interface FakeGitHub {
   url: string;
   files: Map<string, { content: string; sha: string }>;
   commits: Array<{ method: string; path: string; message: string }>;
+  failPutPaths: Set<string>;
   token: string;
+}
+
+function blockFirstTransaction(dataSource: DataSource): {
+  entered: Promise<void>;
+  release: () => void;
+  restore: () => void;
+} {
+  const original = dataSource.transaction;
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let markEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    markEntered = resolve;
+  });
+  let shouldBlock = true;
+  dataSource.transaction = (async (...args: any[]) => {
+    if (shouldBlock) {
+      shouldBlock = false;
+      markEntered();
+      await blocked;
+    }
+    return (original as (...inner: any[]) => Promise<unknown>).apply(dataSource, args);
+  }) as unknown as DataSource['transaction'];
+  return {
+    entered,
+    release,
+    restore: () => {
+      dataSource.transaction = original;
+    },
+  };
 }
 
 async function startFakeGitHub(): Promise<FakeGitHub> {
   const files = new Map<string, { content: string; sha: string }>();
   const commits: FakeGitHub['commits'] = [];
+  const failPutPaths = new Set<string>();
   const token = 'ghp_integration_token';
   const shaFor = (content: string) => createHash('sha1').update(content).digest('hex');
   const send = (res: ServerResponse, status: number, body: unknown) => {
@@ -74,6 +115,10 @@ async function startFakeGitHub(): Promise<FakeGitHub> {
       }
       const body = await readBody(req);
       if (req.method === 'PUT') {
+        if (failPutPaths.has(path)) {
+          send(res, 503, { message: 'Service Unavailable' });
+          return;
+        }
         if (existing && body.sha !== existing.sha) {
           send(res, 409, { message: 'sha does not match' });
           return;
@@ -100,7 +145,14 @@ async function startFakeGitHub(): Promise<FakeGitHub> {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address() as AddressInfo;
-  return { server, url: `http://127.0.0.1:${address.port}`, files, commits, token };
+  return {
+    server,
+    url: `http://127.0.0.1:${address.port}`,
+    files,
+    commits,
+    failPutPaths,
+    token,
+  };
 }
 
 describe('Key rotation and Git sync (integration)', () => {
@@ -191,6 +243,65 @@ describe('Key rotation and Git sync (integration)', () => {
       rmSync(secretDir, { recursive: true, force: true });
     }
   });
+
+  async function createTenantFixture(suffix: string) {
+    const tenant = await api()
+      .post('/api/v1/tenants')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', `phase34-${suffix}-tenant`)
+      .send({ name: suffix })
+      .expect(201);
+    const tenantId = tenant.body.id as string;
+
+    const group = await api()
+      .post(`/api/v1/tenants/${tenantId}/secret-groups`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        name: `${suffix}-group`,
+        data: { username: 'app', password: 's3cr3t' },
+      })
+      .expect(201);
+    const groupId = group.body.id as string;
+
+    const destination = await api()
+      .post(`/api/v1/tenants/${tenantId}/git-destinations`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        provider: 'GITHUB',
+        displayName: `${suffix} destination`,
+        repositoryOwnerOrGroup: 'acme',
+        repositoryName: 'config',
+        apiBaseUrl: fakeGitHub.url,
+        branch: 'main',
+        basePath: `clusters/${suffix}`,
+        fileExtension: 'yaml',
+        accessToken: fakeGitHub.token,
+      })
+      .expect(201);
+    return { tenantId, groupId, destinationId: destination.body.id as string };
+  }
+
+  function createSecondGitWorker(): GitSyncWorkerService {
+    return new GitSyncWorkerService(
+      app.get(DataSource),
+      app.get(AppConfigService),
+      app.get(GitDestinationRepository),
+      app.get(GitDestinationsService),
+      app.get(GitProviderRegistry),
+      app.get(TenantKeyVersionRepository),
+      app.get(MetricsService),
+    );
+  }
+
+  async function drainGitWorker(worker: GitSyncWorkerService): Promise<void> {
+    for (let i = 0; i < 10; i += 1) {
+      const result = await worker.processOnce();
+      if (result.processed === 0) {
+        return;
+      }
+    }
+    throw new Error('Git worker did not drain');
+  }
 
   it('creates a tenant and encrypted secret group', async () => {
     const tenant = await api()
@@ -444,5 +555,305 @@ describe('Key rotation and Git sync (integration)', () => {
     expect(rows[0]?.status).toBe('COMPLETED');
     const tenantPath = `clusters/prod/tenants/${tenantId}/tenant.yaml`;
     expect(fakeGitHub.files.get(tenantPath)?.content).toContain('acme-renamed');
+  });
+
+  it('keeps a tombstone when two Git workers race an update and deletion', async () => {
+    const fixture = await createTenantFixture('issue1-delete');
+    const gitWorker = app.get(GitSyncWorkerService);
+    const secondWorker = createSecondGitWorker();
+    await drainGitWorker(gitWorker);
+
+    const groupPath = `clusters/issue1-delete/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    await api()
+      .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('If-Match', '1')
+      .send({ description: 'stale update' })
+      .expect(200);
+
+    const barrier = blockFirstTransaction(app.get(DataSource));
+    const firstRun = gitWorker.processOnce();
+    try {
+      await barrier.entered;
+      await api()
+        .delete(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(204);
+
+      const secondResult = await secondWorker.processOnce();
+      expect(secondResult.completed).toBeGreaterThanOrEqual(1);
+      expect(fakeGitHub.files.get(groupPath)?.content).toContain(
+        'kind: EncryptedSecretGroupTombstone',
+      );
+
+      barrier.release();
+      await firstRun;
+    } finally {
+      barrier.restore();
+    }
+
+    await drainGitWorker(gitWorker);
+    expect(fakeGitHub.files.get(groupPath)?.content).toContain(
+      'kind: EncryptedSecretGroupTombstone',
+    );
+    const unfinished: Array<{ count: number }> = await migrationDataSource.query(
+      `SELECT count(*)::int AS count
+         FROM outbox_events
+        WHERE tenant_id = $1 AND status <> 'COMPLETED'`,
+      [fixture.tenantId],
+    );
+    expect(unfinished[0]?.count).toBe(0);
+  });
+
+  it('keeps the newest content when two Git workers race successive updates', async () => {
+    const fixture = await createTenantFixture('issue1-update');
+    const gitWorker = app.get(GitSyncWorkerService);
+    const secondWorker = createSecondGitWorker();
+    await drainGitWorker(gitWorker);
+
+    const groupPath = `clusters/issue1-update/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    await api()
+      .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('If-Match', '1')
+      .send({ description: 'first update' })
+      .expect(200);
+
+    const barrier = blockFirstTransaction(app.get(DataSource));
+    const firstRun = gitWorker.processOnce();
+    try {
+      await barrier.entered;
+      await api()
+        .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('If-Match', '2')
+        .send({ description: 'second update' })
+        .expect(200);
+
+      const secondResult = await secondWorker.processOnce();
+      expect(secondResult.completed).toBeGreaterThanOrEqual(1);
+      expect(fakeGitHub.files.get(groupPath)?.content).toContain('second update');
+
+      barrier.release();
+      await firstRun;
+    } finally {
+      barrier.restore();
+    }
+
+    await drainGitWorker(gitWorker);
+    const content = fakeGitHub.files.get(groupPath)?.content;
+    expect(content).toContain('second update');
+    expect(content).not.toContain('first update');
+  });
+
+  it('blocks key retirement while a group Git projection is pending', async () => {
+    const fixture = await createTenantFixture('issue2');
+    const gitWorker = app.get(GitSyncWorkerService);
+    const rotationWorker = app.get(RotationWorkerService);
+    await drainGitWorker(gitWorker);
+
+    const tenantPath = `clusters/issue2/tenants/${fixture.tenantId}/tenant.yaml`;
+    const groupPath = `clusters/issue2/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+
+    fakeGitHub.failPutPaths.add(groupPath);
+    try {
+      const rotated = await api()
+        .post(`/api/v1/tenants/${fixture.tenantId}/keys/rotate`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', 'phase34-issue2-rotate')
+        .send({ reason: 'issue2', autoRewrap: true })
+        .expect(201);
+      const jobId = rotated.body.rewrapJobId as string;
+      expect(rotated.body).toMatchObject({
+        previousActiveVersion: 1,
+        newActiveVersion: 2,
+        rewrapRequired: true,
+      });
+
+      await rotationWorker.processOnce();
+
+      const beforeGit = await api()
+        .get(`/api/v1/tenants/${fixture.tenantId}/rewrap/${jobId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(beforeGit.body).toMatchObject({ status: 'COMPLETED' });
+      expect(beforeGit.body.gitProjection).toMatchObject({ pending: 1, completed: 0 });
+
+      await gitWorker.processOnce();
+
+      const afterFailure = await api()
+        .get(`/api/v1/tenants/${fixture.tenantId}/rewrap/${jobId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(afterFailure.body.gitProjection).toMatchObject({
+        pending: 1,
+        processing: 0,
+        dead: 0,
+      });
+
+      const tenantDoc = parseYaml(fakeGitHub.files.get(tenantPath)!.content);
+      const groupDoc = parseYaml(fakeGitHub.files.get(groupPath)!.content);
+      await api()
+        .post('/api/v1/render/kubernetes-secret')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ tenant: tenantDoc, secretGroup: groupDoc })
+        .expect(200);
+
+      const blocked = await api()
+        .post(`/api/v1/tenants/${fixture.tenantId}/keys/1/retire`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ confirm: true })
+        .expect(409);
+      expect(blocked.body).toMatchObject({
+        code: 'GIT_PROJECTION_PENDING',
+        gitProjection: { pending: 1 },
+      });
+
+      const keys = await api()
+        .get(`/api/v1/tenants/${fixture.tenantId}/keys`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(keys.body.keys).toEqual(
+        expect.arrayContaining([expect.objectContaining({ version: 1, status: 'DECRYPT_ONLY' })]),
+      );
+
+      fakeGitHub.failPutPaths.delete(groupPath);
+      await migrationDataSource.query(
+        `UPDATE outbox_events
+            SET available_at = now()
+          WHERE tenant_id = $1
+            AND aggregate_type = 'secret_group'
+            AND status = 'PENDING'`,
+        [fixture.tenantId],
+      );
+      await drainGitWorker(gitWorker);
+
+      const afterRetry = await api()
+        .get(`/api/v1/tenants/${fixture.tenantId}/rewrap/${jobId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(afterRetry.body.gitProjection).toMatchObject({
+        pending: 0,
+        processing: 0,
+        completed: 1,
+        dead: 0,
+      });
+
+      const retired = await api()
+        .post(`/api/v1/tenants/${fixture.tenantId}/keys/1/retire`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ confirm: true })
+        .expect(200);
+      expect(retired.body.status).toBe('DISABLED');
+
+      await drainGitWorker(gitWorker);
+      const finalTenantDoc = parseYaml(fakeGitHub.files.get(tenantPath)!.content) as any;
+      const finalGroupDoc = parseYaml(fakeGitHub.files.get(groupPath)!.content) as any;
+      expect(finalGroupDoc.encryption.kekVersion).toBe(2);
+      expect(
+        finalTenantDoc.encryption.keyVersions.find((key: { version: number }) => key.version === 1)
+          .status,
+      ).toBe('DISABLED');
+      await api()
+        .post('/api/v1/render/kubernetes-secret')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ tenant: finalTenantDoc, secretGroup: finalGroupDoc })
+        .expect(200);
+    } finally {
+      fakeGitHub.failPutPaths.delete(groupPath);
+    }
+  });
+
+  it('rewraps retained deleted groups without republishing active documents', async () => {
+    const fixture = await createTenantFixture('issue3');
+    const gitWorker = app.get(GitSyncWorkerService);
+    const rotationWorker = app.get(RotationWorkerService);
+    await drainGitWorker(gitWorker);
+
+    const groupPath = `clusters/issue3/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    await api()
+      .delete(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(204);
+    await drainGitWorker(gitWorker);
+
+    const tombstone = fakeGitHub.files.get(groupPath)?.content;
+    expect(tombstone).toContain('kind: EncryptedSecretGroupTombstone');
+
+    const before: Array<{
+      kek_version: number;
+      status: string;
+      revision: number;
+      updated_at: Date | string;
+    }> = await migrationDataSource.query(
+      `SELECT kek_version, status, revision, updated_at
+         FROM secret_groups
+        WHERE id = $1`,
+      [fixture.groupId],
+    );
+
+    const rotated = await api()
+      .post(`/api/v1/tenants/${fixture.tenantId}/keys/rotate`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'phase34-issue3-rotate')
+      .send({ reason: 'issue3', autoRewrap: true })
+      .expect(201);
+    expect(rotated.body).toMatchObject({
+      previousActiveVersion: 1,
+      newActiveVersion: 2,
+      rewrapRequired: true,
+    });
+
+    await rotationWorker.processOnce();
+
+    const job = await api()
+      .get(`/api/v1/tenants/${fixture.tenantId}/rewrap/${rotated.body.rewrapJobId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(job.body).toMatchObject({
+      status: 'COMPLETED',
+      total: 1,
+      processed: 1,
+      succeeded: 1,
+      failed: 0,
+      skipped: 0,
+      gitProjection: { pending: 0, processing: 0, completed: 0, dead: 0 },
+    });
+
+    const after: typeof before = await migrationDataSource.query(
+      `SELECT kek_version, status, revision, updated_at
+         FROM secret_groups
+        WHERE id = $1`,
+      [fixture.groupId],
+    );
+    expect(Number(after[0]?.kek_version)).toBe(2);
+    expect(after[0]?.status).toBe('DELETED');
+    expect(Number(after[0]?.revision)).toBe(Number(before[0]?.revision));
+    expect(new Date(after[0]!.updated_at).toISOString()).toBe(
+      new Date(before[0]!.updated_at).toISOString(),
+    );
+
+    const rewrapEvents: Array<{ count: number }> = await migrationDataSource.query(
+      `SELECT count(*)::int AS count
+         FROM outbox_events
+        WHERE tenant_id = $1
+          AND aggregate_type = 'secret_group'
+          AND payload->>'change' = 'rewrap'`,
+      [fixture.tenantId],
+    );
+    expect(rewrapEvents[0]?.count).toBe(0);
+
+    await drainGitWorker(gitWorker);
+    expect(fakeGitHub.files.get(groupPath)?.content).toBe(tombstone);
+
+    const retired = await api()
+      .post(`/api/v1/tenants/${fixture.tenantId}/keys/1/retire`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ confirm: true })
+      .expect(200);
+    expect(retired.body.status).toBe('DISABLED');
+
+    await drainGitWorker(gitWorker);
+    expect(fakeGitHub.files.get(groupPath)?.content).toBe(tombstone);
   });
 });

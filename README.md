@@ -103,12 +103,12 @@ Clavis ships as one image with three runtime roles:
    and takes a 60-second lease. Expired `PROCESSING` leases can be reclaimed by
    another worker.
 3. The worker completes superseded events for the same aggregate without
-   syncing, resolves the tenant's active/error destinations, reads the latest
-   database state, and renders the encrypted
-   `EncryptedTenant`/`EncryptedSecretGroup` documents.
-4. Each destination is serialized with a PostgreSQL advisory lock. The worker
-   reads the remote file, compares content hashes, writes through the Git
-   provider API, and retries conflict responses with a fresh remote revision.
+   syncing and resolves the tenant's active/error destinations.
+4. Each destination is serialized with a PostgreSQL advisory lock. Under that
+   lock the worker re-reads the authoritative tenant/group state and renders
+   the encrypted `EncryptedTenant`/`EncryptedSecretGroup` documents, then reads
+   the remote file, compares content hashes, writes through the Git provider
+   API, and retries conflict responses with a fresh remote revision.
 5. Transient failures are reset to `PENDING` with exponential backoff until
    `OUTBOX_MAX_ATTEMPTS`, after which the event becomes `DEAD`. Destination
    failures set `status=ERROR` and record `lastErrorCode`.
@@ -423,9 +423,13 @@ GET  /tenants/:tenantId/rewrap/:jobId
 ```
 
 Rotation creates and activates a new KEK version. Rewrap is asynchronous and
-rewraps DEKs without changing payload ciphertext or payload versions. Retirement
-requires `{"confirm":true}` and is blocked while any secret group still
-references the version.
+rewraps DEKs without changing payload ciphertext or payload versions. Retained
+soft-deleted secret groups are rewrapped without changing their deletion state
+or republishing an active Git document. Retirement requires `{"confirm":true}`
+and is blocked while any secret group still references the version, including
+retained deleted rows, or while unfinished Git outbox events remain for secret
+groups. Rewrap job responses include `gitProjection` counts so database
+completion can be distinguished from successful Git delivery.
 
 ## Commands
 
