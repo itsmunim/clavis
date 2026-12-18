@@ -12,6 +12,7 @@ import { databaseEntities } from './entities.js';
         url: config.databaseUrl,
         ssl: config.databaseSsl ? { rejectUnauthorized: true } : false,
         extra: { max: config.databasePoolMax },
+        uuidExtension: 'pgcrypto',
         entities: databaseEntities,
         autoLoadEntities: false,
         synchronize: false,

@@ -63,4 +63,11 @@ describe('PostgreSQL migrations (integration)', () => {
       ]),
     );
   });
+
+  it('keeps entity metadata in sync with the applied migrations', async () => {
+    const log = await dataSource.driver.createSchemaBuilder().log();
+
+    expect(log.upQueries).toEqual([]);
+    expect(log.downQueries).toEqual([]);
+  });
 });

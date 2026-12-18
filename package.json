@@ -22,6 +22,7 @@
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "migration:run": "tsx src/database/migrate.ts up",
     "migration:revert": "tsx src/database/migrate.ts revert",
+    "migration:generate": "tsx ./node_modules/typeorm/cli.js migration:generate src/database/migrations/migration-$(date +%Y-%m-%d-%Hh-%Mm) -d src/database/data-source.ts",
     "migration:run:prod": "node dist/database/migrate.js up",
     "migration:revert:prod": "node dist/database/migrate.js revert",
     "load:smoke": "node scripts/load-smoke.mjs"

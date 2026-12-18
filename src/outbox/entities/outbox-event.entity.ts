@@ -1,9 +1,32 @@
-import { Column, Entity, PrimaryColumn } from 'typeorm';
+import {
+  Check,
+  Column,
+  Entity,
+  ForeignKey,
+  Index,
+  PrimaryGeneratedColumn,
+} from 'typeorm';
 import type { OutboxStatus } from '../../types/index.js';
+import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
 
 @Entity({ name: 'outbox_events' })
+@Index('outbox_events_status_available_idx', [
+  'status',
+  'availableAt',
+  'createdAt',
+])
+@Index('outbox_events_aggregate_idx', [
+  'aggregateType',
+  'aggregateId',
+  'createdAt',
+])
+@Check(
+  'outbox_events_status_check',
+  "status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'DEAD')",
+)
+@Check('outbox_events_attempts_check', 'attempts >= 0')
 export class OutboxEventEntity {
-  @PrimaryColumn({ type: 'uuid' })
+  @PrimaryGeneratedColumn('uuid')
   id!: string;
 
   @Column({ type: 'text', name: 'aggregate_type' })
@@ -12,25 +35,29 @@ export class OutboxEventEntity {
   @Column({ type: 'uuid', name: 'aggregate_id' })
   aggregateId!: string;
 
+  @ForeignKey(() => TenantEntity, 'id', {
+    name: 'outbox_events_tenant_id_fkey',
+    onDelete: 'RESTRICT',
+  })
   @Column({ type: 'uuid', name: 'tenant_id' })
   tenantId!: string;
 
   @Column({ type: 'text', name: 'event_type' })
   eventType!: string;
 
-  @Column({ type: 'jsonb' })
+  @Column({ type: 'jsonb', default: {} })
   payload!: Record<string, unknown>;
 
-  @Column({ type: 'timestamptz', name: 'created_at' })
+  @Column({ type: 'timestamptz', name: 'created_at', default: () => 'now()' })
   createdAt!: Date;
 
-  @Column({ type: 'timestamptz', name: 'available_at' })
+  @Column({ type: 'timestamptz', name: 'available_at', default: () => 'now()' })
   availableAt!: Date;
 
-  @Column({ type: 'text' })
+  @Column({ type: 'text', default: 'PENDING' })
   status!: OutboxStatus;
 
-  @Column({ type: 'int' })
+  @Column({ type: 'int', default: 0 })
   attempts!: number;
 
   @Column({ type: 'text', name: 'locked_by', nullable: true })

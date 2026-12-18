@@ -10,6 +10,7 @@ export function buildDataSourceOptions(input: DataSourceConfig): DataSourceOptio
     url: input.url,
     ssl: input.ssl ? { rejectUnauthorized: true } : false,
     extra: { max: input.poolMax ?? 20 },
+    uuidExtension: 'pgcrypto',
     entities: databaseEntities,
     migrations: [
       join(fileURLToPath(new URL('.', import.meta.url)), 'migrations', '*.{ts,js}'),

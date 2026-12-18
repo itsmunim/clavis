@@ -1,11 +1,47 @@
-import { Column, Entity, PrimaryColumn } from 'typeorm';
-import type { GitDeletionPolicy, GitDestinationStatus, GitFileExtension, GitProviderName, GitSyncMode } from '../../types/index.js';
+import {
+  Check,
+  Column,
+  Entity,
+  ForeignKey,
+  Index,
+  PrimaryGeneratedColumn,
+} from 'typeorm';
+import type {
+  GitDeletionPolicy,
+  GitDestinationStatus,
+  GitFileExtension,
+  GitProviderName,
+  GitSyncMode,
+} from '../../types/index.js';
+import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
 
 @Entity({ name: 'git_destinations' })
+@Index('git_destinations_tenant_idx', ['tenantId', 'createdAt'])
+@Check('git_destinations_provider_check', "provider IN ('GITHUB', 'GITLAB')")
+@Check(
+  'git_destinations_file_extension_check',
+  "file_extension IN ('json', 'yaml')",
+)
+@Check(
+  'git_destinations_sync_mode_check',
+  "sync_mode IN ('DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST')",
+)
+@Check(
+  'git_destinations_deletion_policy_check',
+  "deletion_policy IN ('DELETE', 'TOMBSTONE')",
+)
+@Check(
+  'git_destinations_status_check',
+  "status IN ('ACTIVE', 'PAUSED', 'ERROR')",
+)
 export class GitDestinationEntity {
-  @PrimaryColumn({ type: 'uuid' })
+  @PrimaryGeneratedColumn('uuid')
   id!: string;
 
+  @ForeignKey(() => TenantEntity, 'id', {
+    name: 'git_destinations_tenant_id_fkey',
+    onDelete: 'RESTRICT',
+  })
   @Column({ type: 'uuid', name: 'tenant_id' })
   tenantId!: string;
 
@@ -30,10 +66,10 @@ export class GitDestinationEntity {
   @Column({ type: 'text' })
   branch!: string;
 
-  @Column({ type: 'text', name: 'base_path' })
+  @Column({ type: 'text', name: 'base_path', default: '' })
   basePath!: string;
 
-  @Column({ type: 'text', name: 'file_extension' })
+  @Column({ type: 'text', name: 'file_extension', default: 'yaml' })
   fileExtension!: GitFileExtension;
 
   @Column({ type: 'text', name: 'output_template', nullable: true })
@@ -48,13 +84,13 @@ export class GitDestinationEntity {
   @Column({ type: 'bytea', name: 'credential_auth_tag' })
   credentialAuthTag!: Buffer;
 
-  @Column({ type: 'text', name: 'sync_mode' })
+  @Column({ type: 'text', name: 'sync_mode', default: 'DIRECT_COMMIT' })
   syncMode!: GitSyncMode;
 
-  @Column({ type: 'text', name: 'deletion_policy' })
+  @Column({ type: 'text', name: 'deletion_policy', default: 'TOMBSTONE' })
   deletionPolicy!: GitDeletionPolicy;
 
-  @Column({ type: 'text' })
+  @Column({ type: 'text', default: 'ACTIVE' })
   status!: GitDestinationStatus;
 
   @Column({ type: 'text', name: 'last_error_code', nullable: true })
@@ -66,9 +102,9 @@ export class GitDestinationEntity {
   @Column({ type: 'timestamptz', name: 'last_synced_at', nullable: true })
   lastSyncedAt!: Date | null;
 
-  @Column({ type: 'timestamptz', name: 'created_at' })
+  @Column({ type: 'timestamptz', name: 'created_at', default: () => 'now()' })
   createdAt!: Date;
 
-  @Column({ type: 'timestamptz', name: 'updated_at' })
+  @Column({ type: 'timestamptz', name: 'updated_at', default: () => 'now()' })
   updatedAt!: Date;
 }

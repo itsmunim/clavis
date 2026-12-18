@@ -1,11 +1,28 @@
-import { Column, Entity, PrimaryColumn } from 'typeorm';
+import {
+  Check,
+  Column,
+  Entity,
+  ForeignKey,
+  Index,
+  PrimaryGeneratedColumn,
+} from 'typeorm';
 import type { AuditOutcome } from '../../types/index.js';
+import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
 
 @Entity({ name: 'audit_events' })
+@Index('audit_events_tenant_created_idx', ['tenantId', 'createdAt'])
+@Check(
+  'audit_events_outcome_check',
+  "outcome IN ('SUCCESS', 'FAILURE', 'DENIED')",
+)
 export class AuditEventEntity {
-  @PrimaryColumn({ type: 'uuid' })
+  @PrimaryGeneratedColumn('uuid')
   id!: string;
 
+  @ForeignKey(() => TenantEntity, 'id', {
+    name: 'audit_events_tenant_id_fkey',
+    onDelete: 'RESTRICT',
+  })
   @Column({ type: 'uuid', name: 'tenant_id', nullable: true })
   tenantId!: string | null;
 
@@ -27,9 +44,9 @@ export class AuditEventEntity {
   @Column({ type: 'text' })
   outcome!: AuditOutcome;
 
-  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" })
+  @Column({ type: 'jsonb', default: {} })
   metadata!: Record<string, unknown>;
 
-  @Column({ type: 'timestamptz', name: 'created_at' })
+  @Column({ type: 'timestamptz', name: 'created_at', default: () => 'now()' })
   createdAt!: Date;
 }

@@ -201,6 +201,9 @@ images.
 docker compose up -d postgres
 DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
   pnpm migration:run
+# After changing entities:
+DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
+  pnpm migration:generate
 PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key" \
 AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret" \
 GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key" \
@@ -443,6 +446,8 @@ completion can be distinguished from successful Git delivery.
 | `pnpm test:coverage` | Unit + integration tests, local coverage report, and badge update |
 | `pnpm coverage:badge` | Regenerate `docs/assets/coverage.svg` from `coverage/coverage-summary.json` |
 | `pnpm migration:run` | Run migrations |
+| `pnpm migration:revert` | Revert the last migration |
+| `pnpm migration:generate` | Generate a date-named migration from entity changes against the target database via TypeORM CLI |
 | `pnpm load:smoke` | Read-only HTTP load smoke |
 
 ## Security notes

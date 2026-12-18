@@ -17,7 +17,7 @@ export class IdempotencyRecordEntity {
   @Column({ type: 'jsonb', name: 'response_body', nullable: true })
   responseBody!: unknown;
 
-  @Column({ type: 'timestamptz', name: 'created_at' })
+  @Column({ type: 'timestamptz', name: 'created_at', default: () => 'now()' })
   createdAt!: Date;
 
   @Column({ type: 'timestamptz', name: 'expires_at' })
