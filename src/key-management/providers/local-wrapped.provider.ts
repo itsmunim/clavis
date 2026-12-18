@@ -1,12 +1,12 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { KeyProviderError } from '../key-provider.error.js';
-import {
+import type {
   CreatedTenantKey,
   KeyEncryptionProvider,
   KeyVersionStatus,
   TenantKeyMaterialStore,
   WrappedDataKey,
-} from './key-encryption-provider.interface.js';
+} from '../../types/index.js';
 
 const PROVIDER_NAME = 'local-wrapped';
 const WRAPPING_ALGORITHM = 'AES-256-GCM';

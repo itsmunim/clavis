@@ -1,14 +1,18 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import type {
+  GitDestinationStatus,
+  GitSyncDestinationError,
+  GitSyncOutboxRow,
+  GitSyncProcessResult,
+  GitSyncTenantRow,
+} from '../types/index.js';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { DataSource } from 'typeorm';
 import { AppConfigService } from '../common/config/app-config.service.js';
 import { GitDestinationRepository } from '../git-destinations/git-destination.repository.js';
 import { GitDestinationsService } from '../git-destinations/git-destinations.service.js';
-import {
-  GitDestinationEntity,
-  GitDestinationStatus,
-} from '../git-destinations/entities/git-destination.entity.js';
+import { GitDestinationEntity } from '../git-destinations/entities/git-destination.entity.js';
 import { SecretGroupEntity } from '../secret-groups/entities/secret-group.entity.js';
 import { TenantEntity } from '../tenants/entities/tenant.entity.js';
 import { TenantKeyVersionEntity } from '../key-management/entities/tenant-key-version.entity.js';
@@ -28,43 +32,12 @@ import {
 } from './template/projection-path.js';
 import { MetricsService } from '../metrics/metrics.service.js';
 
-interface OutboxRow {
-  id: string;
-  aggregate_type: string;
-  aggregate_id: string;
-  tenant_id: string;
-  event_type: string;
-  payload: Record<string, unknown>;
-  attempts: number;
-  created_at: Date;
-}
-
-interface TenantRow {
-  id: string;
-  name: string;
-  metadata: Record<string, unknown>;
-  syncLocation: string;
-  status: string;
-}
-
-interface ProcessResult {
-  processed: number;
-  completed: number;
-  failed: number;
-}
-
 function updateReturningRows<T>(result: unknown): T[] {
   const value = result as unknown[];
   if (value.length === 2 && Array.isArray(value[0]) && typeof value[1] === 'number') {
     return value[0] as T[];
   }
   return value as T[];
-}
-
-interface DestinationError {
-  destinationId: string;
-  code: string;
-  retryable: boolean;
 }
 
 @Injectable()
@@ -112,12 +85,12 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async processOnce(): Promise<ProcessResult> {
+  async processOnce(): Promise<GitSyncProcessResult> {
     if (this.running) {
       return { processed: 0, completed: 0, failed: 0 };
     }
     this.running = true;
-    const result: ProcessResult = { processed: 0, completed: 0, failed: 0 };
+    const result: GitSyncProcessResult = { processed: 0, completed: 0, failed: 0 };
     try {
       const claimedResult = await this.dataSource.query(
         `WITH next_events AS (
@@ -141,7 +114,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
                    e.event_type, e.payload, e.attempts, e.created_at`,
         [this.config.outboxBatchSize, this.workerId],
       );
-      const claimed = updateReturningRows<OutboxRow>(claimedResult);
+      const claimed = updateReturningRows<GitSyncOutboxRow>(claimedResult);
 
       for (const event of claimed) {
         result.processed += 1;
@@ -160,7 +133,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async processEvent(event: OutboxRow): Promise<'completed' | 'failed'> {
+  private async processEvent(event: GitSyncOutboxRow): Promise<'completed' | 'failed'> {
     if (event.aggregate_type !== 'secret_group' && event.aggregate_type !== 'tenant') {
       await this.completeEvent(event.id);
       return 'completed';
@@ -230,7 +203,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       await this.completeEvent(event.id);
       return 'completed';
     }
-    const tenant: TenantRow = {
+    const tenant: GitSyncTenantRow = {
       id: tenantRow.id,
       name: tenantRow.name,
       metadata: tenantRow.metadata,
@@ -244,11 +217,11 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async syncDestinations(
-    event: OutboxRow,
+    event: GitSyncOutboxRow,
     destinations: GitDestinationEntity[],
     sync: (destination: GitDestinationEntity) => Promise<string | null>,
   ): Promise<'completed' | 'failed'> {
-    const errors: DestinationError[] = [];
+    const errors: GitSyncDestinationError[] = [];
     for (const destination of destinations) {
       try {
         const commitSha = await this.withDestinationLock(destination, () => sync(destination));
@@ -347,7 +320,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
 
   private async syncDestination(
     destination: GitDestinationEntity,
-    tenant: TenantRow,
+    tenant: GitSyncTenantRow,
     group: SecretGroupEntity,
   ): Promise<string | null> {
     const config = this.destinationService.toRuntimeConfig(destination);

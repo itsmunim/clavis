@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { KEY_ENCRYPTION_PROVIDER } from '../key-management/key-provider.constants.js';
 import { KeyProviderError } from '../key-management/key-provider.error.js';
-import { KeyEncryptionProvider } from '../key-management/providers/key-encryption-provider.interface.js';
+import type { KeyEncryptionProvider } from '../types/index.js';
 import {
   AUTH_TAG_BYTES,
   DEK_BYTES,
@@ -12,11 +12,11 @@ import {
 } from './crypto.constants.js';
 import { CryptoError } from './crypto.error.js';
 import { buildPayloadAad } from './payload-aad.js';
-import {
+import type {
   DecryptPayloadInput,
   EncryptedPayload,
   EncryptPayloadInput,
-} from './payload-crypto.types.js';
+} from '../types/index.js';
 
 const NODE_CIPHER = 'aes-256-gcm';
 

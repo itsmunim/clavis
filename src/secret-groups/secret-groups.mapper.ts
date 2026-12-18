@@ -1,28 +1,5 @@
-import { SecretGroupStatus } from './entities/secret-group-status.js';
+import type { SecretGroupResponse } from '../types/index.js';
 import { SecretGroupEntity } from './entities/secret-group.entity.js';
-
-export interface SecretGroupResponse {
-  id: string;
-  tenantId: string;
-  name: string;
-  description: string | null;
-  status: SecretGroupStatus;
-  payloadVersion: number;
-  revision: number;
-  rowVersion: number;
-  encryptionFormatVersion: number;
-  payloadAlgorithm: string;
-  wrappingProvider: string;
-  wrappingKeyId: string | null;
-  kekVersion: number;
-  syncLocation: string | null;
-  metadata: Record<string, unknown>;
-  tags: string[];
-  createdAt: string;
-  updatedAt: string;
-  createdBy: string | null;
-  updatedBy: string | null;
-}
 
 export function toSecretGroupResponse(group: SecretGroupEntity): SecretGroupResponse {
   return {

@@ -1,16 +1,10 @@
 import { DEFAULT_SECRET_GROUP_SYNC_LOCATION, renderSyncLocation } from '../../common/validation/sync-location.js';
+import type { ProjectionTenant } from '../../types/index.js';
 import { GitSyncError } from '../git-sync.error.js';
 
 const BASE_PATH_PATTERN = /^[A-Za-z0-9._/-]+$/;
 const MAX_BASE_PATH_LENGTH = 512;
 const TENANT_DOCUMENT_NAME = 'tenant';
-
-export interface ProjectionTenant {
-  id: string;
-  name: string;
-  metadata: Record<string, unknown>;
-  syncLocation: string;
-}
 
 export function normalizeBasePath(value: unknown): string {
   if (value === undefined || value === null || value === '') {

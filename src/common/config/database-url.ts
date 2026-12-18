@@ -1,12 +1,4 @@
-export type DatabaseUrlEnv = {
-  DATABASE_URL?: string;
-  DATABASE_HOST?: string;
-  DATABASE_PORT?: string | number;
-  DATABASE_USERNAME?: string;
-  DATABASE_PASSWORD?: string;
-  DATABASE_DBNAME?: string;
-};
-
+import type { DatabaseUrlEnv } from '../../types/index.js';
 function required(value: string | undefined): string {
   return typeof value === 'string' ? value.trim() : '';
 }

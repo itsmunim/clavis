@@ -1,23 +1,14 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpStatus,
   Injectable,
 } from '@nestjs/common';
-import { DataSource, EntityManager } from 'typeorm';
-
-export interface IdempotencyExecuteInput<T> {
-  scope: string;
-  key?: string | null;
-  requestHash: string;
-  responseStatus?: number;
-  handler: (manager: EntityManager) => Promise<T>;
-}
-
-interface ExistingRecordRow {
-  request_hash: string;
-  response_status: number | null;
-  response_body: unknown;
-}
+import type {
+  IdempotencyExecuteInput,
+  IdempotencyExistingRecordRow,
+} from '../types/index.js';
+import { DataSource } from 'typeorm';
 
 export function normalizeIdempotencyKey(
   header: string | undefined,
@@ -56,7 +47,7 @@ export class IdempotencyService {
       );
 
       if (inserted.length === 0) {
-        const rows: ExistingRecordRow[] = await manager.query(
+        const rows: IdempotencyExistingRecordRow[] = await manager.query(
           `SELECT request_hash, response_status, response_body
              FROM idempotency_records
             WHERE scope = $1 AND key = $2`,
@@ -82,7 +73,7 @@ export class IdempotencyService {
         `UPDATE idempotency_records
             SET response_status = $3, response_body = $4::jsonb
           WHERE scope = $1 AND key = $2`,
-        [input.scope, key, input.responseStatus ?? 200, JSON.stringify(result)],
+        [input.scope, key, input.responseStatus ?? HttpStatus.OK, JSON.stringify(result)],
       );
       return result;
     });

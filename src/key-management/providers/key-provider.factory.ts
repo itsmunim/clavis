@@ -1,5 +1,5 @@
 import { AppConfigService } from '../../common/config/app-config.service.js';
-import { KeyEncryptionProvider, TenantKeyMaterialStore } from './key-encryption-provider.interface.js';
+import type { KeyEncryptionProvider, TenantKeyMaterialStore } from '../../types/index.js';
 import { LocalWrappedProvider } from './local-wrapped.provider.js';
 import { loadRootKeyFromFile } from './root-key.loader.js';
 

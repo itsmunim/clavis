@@ -12,14 +12,11 @@ import {
 } from '@nestjs/common';
 import { CurrentPrincipal, RequestId } from '../auth/decorators/current-principal.decorator.js';
 import { RequireScopes } from '../auth/decorators/require-scopes.decorator.js';
-import { AuthPrincipal } from '../auth/principal.js';
+import type { AuthPrincipal, GitDestinationResponse } from '../types/index.js';
 import { SCOPES } from '../auth/scopes.js';
 import { CreateGitDestinationDto } from './dto/create-git-destination.dto.js';
 import { PreviewGitDestinationDto } from './dto/preview-git-destination.dto.js';
 import { UpdateGitDestinationDto } from './dto/update-git-destination.dto.js';
-import {
-  GitDestinationResponse,
-} from './git-destination.mapper.js';
 import { GitDestinationsService } from './git-destinations.service.js';
 
 @Controller('tenants/:tenantId/git-destinations')

@@ -1,22 +1,11 @@
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import {
+import type {
   EncryptedSecretGroupConfig,
   EncryptedTenantConfig,
-} from '../render/config-documents.js';
+  TombstoneDocument,
+} from '../types/index.js';
 import { GitSyncError } from './git-sync.error.js';
 import { renderTemplate } from './template/template-engine.js';
-
-export interface TombstoneDocument {
-  apiVersion: 'clavis.io/v1';
-  kind: 'EncryptedSecretGroupTombstone';
-  metadata: {
-    tenantId: string;
-    secretGroupId: string;
-    name: string;
-    revision: number;
-    deletedAt: string | null;
-  };
-}
 
 export function buildTombstoneDocument(input: {
   tenantId: string;

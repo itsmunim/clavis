@@ -8,7 +8,7 @@ import { LocalWrappedProvider } from '../key-management/providers/local-wrapped.
 import { CryptoError } from './crypto.error.js';
 import { buildPayloadAad } from './payload-aad.js';
 import { PayloadCryptoService } from './payload-crypto.service.js';
-import { EncryptedPayload } from './payload-crypto.types.js';
+import type { EncryptedPayload } from '../types/index.js';
 
 interface TestContext {
   provider: LocalWrappedProvider;

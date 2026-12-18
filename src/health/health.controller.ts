@@ -3,7 +3,7 @@ import { DataSource } from 'typeorm';
 import { Public } from '../auth/decorators/public.decorator.js';
 import { AppConfigService } from '../common/config/app-config.service.js';
 import { KEY_ENCRYPTION_PROVIDER } from '../key-management/key-provider.constants.js';
-import { KeyEncryptionProvider } from '../key-management/providers/key-encryption-provider.interface.js';
+import type { KeyEncryptionProvider } from '../types/index.js';
 
 @Public()
 @Controller('health')

@@ -1,12 +1,6 @@
 import { CryptoError } from './crypto.error.js';
+import type { PayloadAadInput } from '../types/index.js';
 import { ENCRYPTION_FORMAT_VERSION, SERVICE_IDENTIFIER } from './crypto.constants.js';
-
-export interface PayloadAadInput {
-  tenantId: string;
-  secretGroupId: string;
-  payloadVersion: number;
-  formatVersion?: number;
-}
 
 export function buildPayloadAad(input: PayloadAadInput): Buffer {
   const formatVersion = input.formatVersion ?? ENCRYPTION_FORMAT_VERSION;

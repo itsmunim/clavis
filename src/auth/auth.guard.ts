@@ -12,7 +12,7 @@ import { AuthTokenService } from './auth-token.service.js';
 import { RateLimiterService } from './rate-limiter.service.js';
 import { IS_PUBLIC_KEY } from './decorators/public.decorator.js';
 import { REQUIRED_SCOPES_KEY } from './decorators/require-scopes.decorator.js';
-import { AuthenticatedRequest } from './principal.js';
+import type { AuthenticatedRequest } from '../types/index.js';
 
 @Injectable()
 export class AuthGuard implements CanActivate {

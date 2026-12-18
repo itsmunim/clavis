@@ -1,8 +1,7 @@
 import { Injectable, Module } from '@nestjs/common';
-import { GitProviderName } from '../../git-destinations/entities/git-destination.entity.js';
+import type { GitProviderName, GitSyncProvider } from '../../types/index.js';
 import { GitHubProvider } from './github.provider.js';
 import { GitLabProvider } from './gitlab.provider.js';
-import { GitSyncProvider } from './git-provider.interface.js';
 
 @Injectable()
 export class GitProviderRegistry {

@@ -1,21 +1,9 @@
 import { GitSyncError } from './git-sync.error.js';
-import {
-  GitDestinationRuntimeConfig,
-  GitSyncProvider,
-} from './providers/git-provider.interface.js';
+import type { DeleteGitFileInput, WriteGitFileInput } from '../types/index.js';
 import { hashRemoteContent } from './providers/remote-file-hash.js';
 
 const DEFAULT_MAX_CONFLICT_ATTEMPTS = 5;
 const CONFLICT_EXHAUSTED_MESSAGE = 'Git file changed repeatedly while writing';
-
-export interface WriteGitFileInput {
-  provider: GitSyncProvider;
-  config: GitDestinationRuntimeConfig;
-  path: string;
-  content: string;
-  commitMessage: string;
-  maxAttempts?: number;
-}
 
 export async function writeGitFileWithRetry(input: WriteGitFileInput): Promise<string | null> {
   const { provider, config, path, content, commitMessage } = input;
@@ -45,14 +33,6 @@ export async function writeGitFileWithRetry(input: WriteGitFileInput): Promise<s
     lastConflict?.message ?? CONFLICT_EXHAUSTED_MESSAGE,
     true,
   );
-}
-
-export interface DeleteGitFileInput {
-  provider: GitSyncProvider;
-  config: GitDestinationRuntimeConfig;
-  path: string;
-  commitMessage: string;
-  maxAttempts?: number;
 }
 
 export async function deleteGitFileWithRetry(input: DeleteGitFileInput): Promise<void> {

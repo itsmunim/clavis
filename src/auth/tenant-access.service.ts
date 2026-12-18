@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { AuthPrincipal } from './principal.js';
+import type { AuthPrincipal } from '../types/index.js';
 
 @Injectable()
 export class TenantAccessService {

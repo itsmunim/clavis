@@ -1,28 +1,5 @@
+import type { GitDestinationResponse } from '../types/index.js';
 import { GitDestinationEntity } from './entities/git-destination.entity.js';
-
-export interface GitDestinationResponse {
-  id: string;
-  tenantId: string;
-  provider: GitDestinationEntity['provider'];
-  displayName: string;
-  repositoryOwnerOrGroup: string;
-  repositoryName: string;
-  repositoryId: string | null;
-  apiBaseUrl: string | null;
-  branch: string;
-  basePath: string;
-  fileExtension: GitDestinationEntity['fileExtension'];
-  outputTemplate: string | null;
-  syncMode: GitDestinationEntity['syncMode'];
-  deletionPolicy: GitDestinationEntity['deletionPolicy'];
-  status: GitDestinationEntity['status'];
-  lastErrorCode: string | null;
-  lastCommitSha: string | null;
-  lastSyncedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  credentialConfigured: true;
-}
 
 export function toGitDestinationResponse(entity: GitDestinationEntity): GitDestinationResponse {
   return {

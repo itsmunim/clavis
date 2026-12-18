@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import type { EncryptedSecretGroupConfig, EncryptedTenantConfig } from '../types/index.js';
 import { z } from 'zod';
 import { SecretGroupEntity } from '../secret-groups/entities/secret-group.entity.js';
 import { TenantEntity } from '../tenants/entities/tenant.entity.js';
@@ -85,9 +86,6 @@ const encryptedSecretGroupSchema = z.object({
   }),
   encryption: encryptionMetadataSchema,
 });
-
-export type EncryptedTenantConfig = z.infer<typeof encryptedTenantSchema>;
-export type EncryptedSecretGroupConfig = z.infer<typeof encryptedSecretGroupSchema>;
 
 export function parseTenantConfig(value: unknown): EncryptedTenantConfig {
   const result = encryptedTenantSchema.safeParse(value);

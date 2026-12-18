@@ -1,15 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import type { EnqueueOutboxInput } from '../types/index.js';
 import { randomUUID } from 'node:crypto';
 import { EntityManager, QueryDeepPartialEntity } from 'typeorm';
 import { OutboxEventEntity } from './entities/outbox-event.entity.js';
-
-export interface EnqueueOutboxInput {
-  aggregateType: string;
-  aggregateId: string;
-  tenantId: string;
-  eventType: string;
-  payload: Record<string, unknown>;
-}
 
 @Injectable()
 export class OutboxService {

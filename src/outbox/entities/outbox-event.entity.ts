@@ -1,5 +1,5 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
-import { OutboxStatus } from './outbox-status.js';
+import type { OutboxStatus } from '../../types/index.js';
 
 @Entity({ name: 'outbox_events' })
 export class OutboxEventEntity {

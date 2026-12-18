@@ -17,7 +17,11 @@ import {
 import type { Response } from 'express';
 import { CurrentPrincipal, RequestId } from '../auth/decorators/current-principal.decorator.js';
 import { RequireScopes } from '../auth/decorators/require-scopes.decorator.js';
-import { AuthPrincipal } from '../auth/principal.js';
+import type {
+  AuthPrincipal,
+  SecretGroupListResponse,
+  SecretGroupResponse,
+} from '../types/index.js';
 import { SCOPES } from '../auth/scopes.js';
 import { normalizeIdempotencyKey } from '../idempotency/idempotency.service.js';
 import { CreateSecretGroupDto } from './dto/create-secret-group.dto.js';
@@ -27,11 +31,7 @@ import {
 } from './dto/list-secret-groups.query.dto.js';
 import { ReplaceSecretGroupPayloadDto } from './dto/replace-secret-group-payload.dto.js';
 import { UpdateSecretGroupMetadataDto } from './dto/update-secret-group-metadata.dto.js';
-import { SecretGroupResponse } from './secret-groups.mapper.js';
-import {
-  SecretGroupListResponse,
-  SecretGroupsService,
-} from './secret-groups.service.js';
+import { SecretGroupsService } from './secret-groups.service.js';
 
 @Controller('tenants/:tenantId/secret-groups')
 export class SecretGroupsController {

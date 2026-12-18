@@ -1,9 +1,39 @@
+export type KeyProviderErrorCode =
+  | 'ROOT_KEY_UNREADABLE'
+  | 'ROOT_KEY_INVALID'
+  | 'KEY_NOT_FOUND'
+  | 'KEY_NOT_USABLE'
+  | 'KEY_MATERIAL_INVALID'
+  | 'UNSUPPORTED_KEY_PROVIDER'
+  | 'WRAP_FAILED'
+  | 'UNWRAP_FAILED'
+  | 'INVALID_INPUT'
+  | 'PROVIDER_AUTH_FAILED'
+  | 'PROVIDER_UNAVAILABLE'
+  | 'PROVIDER_REQUEST_FAILED'
+  | 'PROVIDER_KEY_INVALID';
+
 export type KeyVersionStatus =
   | 'PREPARING'
   | 'ACTIVE'
   | 'DECRYPT_ONLY'
   | 'DISABLED'
   | 'DESTROYED';
+
+export type RotationJobStatus =
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'COMPLETED_WITH_ERRORS'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export type RotationJobItemStatus =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'SUCCEEDED'
+  | 'FAILED'
+  | 'SKIPPED';
 
 export interface CreatedTenantKey {
   provider: string;
@@ -27,8 +57,8 @@ export interface TenantKeyMaterialRecord {
   status: KeyVersionStatus;
 }
 
-export abstract class TenantKeyMaterialStore {
-  abstract getTenantKeyMaterial(input: {
+export interface TenantKeyMaterialStore {
+  getTenantKeyMaterial(input: {
     tenantId: string;
     version: number;
   }): Promise<TenantKeyMaterialRecord | null>;
@@ -61,4 +91,12 @@ export interface KeyEncryptionProvider {
   disableTenantKey(input: { tenantId: string; version: number }): Promise<void>;
 
   healthCheck(): Promise<{ ok: boolean }>;
+}
+
+export interface TenantKeyMaterialRow {
+  provider: string;
+  provider_key_id: string | null;
+  wrapped_key_material: Buffer | null;
+  wrapping_algorithm: string;
+  status: string;
 }

@@ -9,7 +9,7 @@ import {
 import type { Response } from 'express';
 import { CurrentPrincipal } from '../auth/decorators/current-principal.decorator.js';
 import { RequireScopes } from '../auth/decorators/require-scopes.decorator.js';
-import { AuthPrincipal } from '../auth/principal.js';
+import type { AuthPrincipal } from '../types/index.js';
 import { SCOPES } from '../auth/scopes.js';
 import { RenderKubernetesSecretDto } from './dto/render-kubernetes-secret.dto.js';
 import { RenderService } from './render.service.js';

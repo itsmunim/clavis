@@ -1,11 +1,11 @@
-import {
+import type {
   KeyVersionStatus,
   TenantKeyMaterialRecord,
   TenantKeyMaterialStore,
-} from '../../src/key-management/providers/key-encryption-provider.interface.js';
+} from '../../src/types/index.js';
 import { LocalWrappedProvider } from '../../src/key-management/providers/local-wrapped.provider.js';
 
-export class InMemoryTenantKeyMaterialStore extends TenantKeyMaterialStore {
+export class InMemoryTenantKeyMaterialStore implements TenantKeyMaterialStore {
   private readonly records = new Map<string, TenantKeyMaterialRecord>();
 
   private static key(tenantId: string, version: number): string {

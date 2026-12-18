@@ -1,21 +1,15 @@
-import { Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
 import { GitSyncError } from '../git-sync.error.js';
-import {
+import type {
   GitConnectionTestResult,
   GitDestinationRuntimeConfig,
+  GitLabFileResponse,
   GitRemoteFile,
   GitSyncProvider,
   GitWriteResult,
-} from './git-provider.interface.js';
+} from '../../types/index.js';
 import { requestJson } from './provider-http.js';
 import { hashRemoteContent } from './remote-file-hash.js';
-
-interface GitLabFileResponse {
-  content?: string;
-  encoding?: string;
-  blob_id?: string;
-  last_commit_id?: string;
-}
 
 const GITLAB_API = 'https://gitlab.com/api/v4';
 
@@ -72,7 +66,7 @@ export class GitLabProvider implements GitSyncProvider {
       'GET',
       `/repository/branches/${encodeURIComponent(branch)}`,
       undefined,
-      [404],
+      [HttpStatus.NOT_FOUND],
     );
     return data !== null;
   }
@@ -151,7 +145,7 @@ export class GitLabProvider implements GitSyncProvider {
       'GET',
       `/repository/files/${encodeURIComponent(path)}?ref=${encodeURIComponent(ref)}`,
       undefined,
-      [404],
+      [HttpStatus.NOT_FOUND],
     );
     if (!data) {
       return { exists: false, content: null, sha: null, hash: null };
@@ -207,8 +201,8 @@ export class GitLabProvider implements GitSyncProvider {
   private mapConflict(error: unknown): unknown {
     if (
       error instanceof GitSyncError &&
-      (error.status === 409 ||
-        (error.status === 400 &&
+      (error.status === HttpStatus.CONFLICT ||
+        (error.status === HttpStatus.BAD_REQUEST &&
           /changed since you started editing|already exists/i.test(error.message)))
     ) {
       return new GitSyncError(

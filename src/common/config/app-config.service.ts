@@ -1,8 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import type { Role, LogLevel } from '../../types/index.js';
 import { ConfigService } from '@nestjs/config';
-
-type Role = 'all' | 'api' | 'worker';
-type LogLevel = 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
 
 @Injectable()
 export class AppConfigService {

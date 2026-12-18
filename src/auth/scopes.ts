@@ -13,5 +13,3 @@ export const SCOPES = {
   GIT_DESTINATION_MANAGE: 'git-destination:manage',
   AUDIT_READ: 'audit:read',
 } as const;
-
-export type Scope = (typeof SCOPES)[keyof typeof SCOPES];

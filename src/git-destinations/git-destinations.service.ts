@@ -7,13 +7,21 @@ import {
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import { AuditService } from '../audit/audit.service.js';
-import { AuthPrincipal } from '../auth/principal.js';
+import type {
+  AuthPrincipal,
+  GitDeletionPolicy,
+  GitDestinationOutboxCountsRow,
+  GitDestinationResponse,
+  GitDestinationRuntimeConfig,
+  GitDestinationTenantRow,
+  GitProviderName,
+  GitSyncMode,
+} from '../types/index.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { toSecretGroupConfigDocument } from '../render/config-documents.js';
 import { SecretGroupEntity } from '../secret-groups/entities/secret-group.entity.js';
 import { GitProviderRegistry } from '../git-sync/providers/git-providers.module.js';
-import { GitDestinationRuntimeConfig } from '../git-sync/providers/git-provider.interface.js';
 import { buildProjectionPath, normalizeBasePath } from '../git-sync/template/projection-path.js';
 import { renderGitDocument } from '../git-sync/render.js';
 import { GitSyncError } from '../git-sync/git-sync.error.js';
@@ -22,28 +30,8 @@ import { PreviewGitDestinationDto } from './dto/preview-git-destination.dto.js';
 import { UpdateGitDestinationDto } from './dto/update-git-destination.dto.js';
 import { GitCredentialCryptoService } from './git-credential-crypto.service.js';
 import { GitDestinationRepository } from './git-destination.repository.js';
-import {
-  GitDestinationResponse,
-  toGitDestinationResponse,
-} from './git-destination.mapper.js';
-import {
-  GitDeletionPolicy,
-  GitDestinationEntity,
-  GitProviderName,
-  GitSyncMode,
-} from './entities/git-destination.entity.js';
-
-interface TenantRow {
-  id: string;
-  status: string;
-}
-
-interface OutboxCountsRow {
-  pending: number;
-  processing: number;
-  dead: number;
-  oldest_pending_at: Date | null;
-}
+import { toGitDestinationResponse } from './git-destination.mapper.js';
+import { GitDestinationEntity } from './entities/git-destination.entity.js';
 
 function hasControlChars(value: string, allowNewlines = false): boolean {
   return allowNewlines
@@ -564,7 +552,7 @@ export class GitDestinationsService {
          FROM outbox_events
         WHERE tenant_id = $1 AND aggregate_type = 'secret_group'`,
       [tenantId],
-    )) as OutboxCountsRow[];
+    )) as GitDestinationOutboxCountsRow[];
     const counts = rows[0] ?? { pending: 0, processing: 0, dead: 0, oldest_pending_at: null };
     return {
       destinationId: id,
@@ -609,11 +597,11 @@ export class GitDestinationsService {
     };
   }
 
-  private async requireTenant(tenantId: string): Promise<TenantRow> {
+  private async requireTenant(tenantId: string): Promise<GitDestinationTenantRow> {
     const rows = (await this.dataSource.query(
       `SELECT id, status FROM tenants WHERE id = $1 AND status <> 'DELETED'`,
       [tenantId],
-    )) as TenantRow[];
+    )) as GitDestinationTenantRow[];
     const tenant = rows[0];
     if (!tenant) {
       throw new NotFoundException('Tenant not found');

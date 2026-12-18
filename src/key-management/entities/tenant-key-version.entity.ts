@@ -1,5 +1,5 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
-import { KeyVersionStatus } from '../providers/key-encryption-provider.interface.js';
+import type { KeyVersionStatus } from '../../types/index.js';
 
 @Entity({ name: 'tenant_key_versions' })
 export class TenantKeyVersionEntity {

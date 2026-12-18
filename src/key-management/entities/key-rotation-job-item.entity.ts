@@ -1,11 +1,5 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
-
-export type RotationJobItemStatus =
-  | 'PENDING'
-  | 'RUNNING'
-  | 'SUCCEEDED'
-  | 'FAILED'
-  | 'SKIPPED';
+import type { RotationJobItemStatus } from '../../types/index.js';
 
 @Entity({ name: 'key_rotation_job_items' })
 export class KeyRotationJobItemEntity {

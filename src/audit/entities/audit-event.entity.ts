@@ -1,5 +1,5 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
-import { AuditOutcome } from '../audit.types.js';
+import type { AuditOutcome } from '../../types/index.js';
 
 @Entity({ name: 'audit_events' })
 export class AuditEventEntity {

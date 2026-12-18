@@ -1,12 +1,18 @@
 import {
   ConflictException,
+  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import type {
+  AuthPrincipal,
+  CreateTenantInput,
+  KeyEncryptionProvider,
+  TenantResponse,
+} from '../types/index.js';
 import { randomUUID } from 'node:crypto';
 import { AuditService } from '../audit/audit.service.js';
-import { AuthPrincipal } from '../auth/principal.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
 import {
   isUniqueViolation,
@@ -22,21 +28,12 @@ import {
 import { hashRequest } from '../idempotency/request-hash.js';
 import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { KEY_ENCRYPTION_PROVIDER } from '../key-management/key-provider.constants.js';
-import { KeyEncryptionProvider } from '../key-management/providers/key-encryption-provider.interface.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { TenantKeyVersionRepository } from '../key-management/tenant-key-version.repository.js';
-import { CreateTenantDto } from './dto/create-tenant.dto.js';
 import { UpdateTenantDto } from './dto/update-tenant.dto.js';
 import { TenantEntity } from './entities/tenant.entity.js';
-import { TenantResponse, toTenantResponse } from './tenants.mapper.js';
+import { toTenantResponse } from './tenants.mapper.js';
 import { TenantsRepository } from './tenants.repository.js';
-
-export interface CreateTenantInput {
-  dto: CreateTenantDto;
-  principal: AuthPrincipal;
-  idempotencyKey: string | null;
-  requestId: string | null;
-}
 
 @Injectable()
 export class TenantsService {
@@ -67,7 +64,7 @@ export class TenantsService {
         scope: 'tenant:create',
         key: input.idempotencyKey,
         requestHash: hashRequest({ name, metadata, syncRequested: input.dto.syncLocation ?? null }),
-        responseStatus: 201,
+        responseStatus: HttpStatus.CREATED,
         handler: async (manager) => {
           const existing = await this.tenants.findByName(name, manager);
           if (existing) {

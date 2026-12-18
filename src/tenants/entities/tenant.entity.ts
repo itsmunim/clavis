@@ -1,5 +1,5 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
-import { TenantStatus } from './tenant-status.js';
+import type { TenantStatus } from '../../types/index.js';
 
 @Entity({ name: 'tenants' })
 export class TenantEntity {

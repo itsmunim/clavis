@@ -1,9 +1,6 @@
+import { HttpStatus } from '@nestjs/common';
+import type { HttpResponse } from '../../types/index.js';
 import { GitSyncError } from '../git-sync.error.js';
-
-export interface HttpResponse {
-  status: number;
-  data: unknown;
-}
 
 export async function requestJson(
   fetchImpl: typeof fetch,
@@ -39,9 +36,9 @@ export async function requestJson(
       data && typeof data === 'object' && typeof (data as { message?: unknown }).message === 'string'
         ? (data as { message: string }).message
         : `Git provider returned HTTP ${response.status}`;
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === HttpStatus.UNAUTHORIZED || response.status === HttpStatus.FORBIDDEN) {
       const rateLimited =
-        response.status === 403 &&
+        response.status === HttpStatus.FORBIDDEN &&
         (response.headers.get('x-ratelimit-remaining') === '0' ||
           /rate limit/i.test(message));
       throw new GitSyncError(
@@ -51,16 +48,16 @@ export async function requestJson(
         response.status,
       );
     }
-    if (response.status === 429) {
+    if (response.status === HttpStatus.TOO_MANY_REQUESTS) {
       throw new GitSyncError('RATE_LIMITED', 'Git provider rate limit exceeded', true, response.status);
     }
-    if (response.status === 404) {
+    if (response.status === HttpStatus.NOT_FOUND) {
       throw new GitSyncError('NOT_FOUND', 'Git provider resource was not found', false, response.status);
     }
-    if (response.status === 409) {
+    if (response.status === HttpStatus.CONFLICT) {
       throw new GitSyncError('CONFLICT', message.slice(0, 300), true, response.status);
     }
-    if (response.status >= 500) {
+    if (response.status >= HttpStatus.INTERNAL_SERVER_ERROR) {
       throw new GitSyncError('REMOTE_ERROR', message.slice(0, 300), true, response.status);
     }
     throw new GitSyncError('REMOTE_REJECTED', message.slice(0, 300), false, response.status);

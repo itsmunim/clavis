@@ -1,10 +1,11 @@
+import { HttpStatus } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
 import { GitSyncError } from './git-sync.error.js';
 import type {
   GitDestinationRuntimeConfig,
   GitRemoteFile,
   GitSyncProvider,
-} from './providers/git-provider.interface.js';
+} from '../types/index.js';
 import { hashRemoteContent } from './providers/remote-file-hash.js';
 import { deleteGitFileWithRetry, writeGitFileWithRetry } from './write-with-retry.js';
 
@@ -61,7 +62,7 @@ describe('writeGitFileWithRetry', () => {
         writes += 1;
         if (writes === 1) {
           expect(existing.sha).toBe('sha-old');
-          throw new GitSyncError('CONFLICT', 'stale sha', true, 409);
+          throw new GitSyncError('CONFLICT', 'stale sha', true, HttpStatus.CONFLICT);
         }
         expect(existing.sha).toBe('sha-external');
         return { sha: 'sha-new' };
@@ -87,7 +88,7 @@ describe('writeGitFileWithRetry', () => {
       readFile: async () => remote('old', `sha-${writes}`),
       writeFile: async () => {
         writes += 1;
-        throw new GitSyncError('CONFLICT', 'stale sha', true, 409);
+        throw new GitSyncError('CONFLICT', 'stale sha', true, HttpStatus.CONFLICT);
       },
     });
 
@@ -118,7 +119,7 @@ describe('deleteGitFileWithRetry', () => {
         deletes += 1;
         if (deletes === 1) {
           expect(existing.sha).toBe('sha-1');
-          throw new GitSyncError('CONFLICT', 'stale sha', true, 409);
+          throw new GitSyncError('CONFLICT', 'stale sha', true, HttpStatus.CONFLICT);
         }
         expect(existing.sha).toBe('sha-2');
       },

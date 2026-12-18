@@ -5,7 +5,13 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { stringify as stringifyYaml } from 'yaml';
-import { AuthPrincipal } from '../auth/principal.js';
+import type {
+  AuthPrincipal,
+  EncryptedSecretGroupConfig,
+  EncryptedTenantConfig,
+  RenderKubernetesSecretResult,
+  TenantKeyMaterialStore,
+} from '../types/index.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
 import { buildKubernetesSecretManifest } from '../common/kubernetes/kubernetes-secret.js';
 import { AppConfigService } from '../common/config/app-config.service.js';
@@ -18,23 +24,14 @@ import {
 import { CryptoError } from '../crypto/crypto.error.js';
 import { PayloadCryptoService } from '../crypto/payload-crypto.service.js';
 import { KeyProviderError } from '../key-management/key-provider.error.js';
-import { TenantKeyMaterialStore } from '../key-management/providers/key-encryption-provider.interface.js';
 import { createKeyEncryptionProvider } from '../key-management/providers/key-provider.factory.js';
 import { loadRootKeyFromFile } from '../key-management/providers/root-key.loader.js';
 import {
   decodeBase64Field,
-  EncryptedSecretGroupConfig,
-  EncryptedTenantConfig,
   parseSecretGroupConfig,
   parseTenantConfig,
 } from './config-documents.js';
 import { RenderKubernetesSecretDto } from './dto/render-kubernetes-secret.dto.js';
-
-export interface RenderKubernetesSecretResult {
-  format: 'json' | 'yaml';
-  manifest: Record<string, unknown>;
-  yaml?: string;
-}
 
 @Injectable()
 export class RenderService {

@@ -6,46 +6,16 @@ import { AuditService } from '../audit/audit.service.js';
 import { AppConfigService } from '../common/config/app-config.service.js';
 import { KEY_ENCRYPTION_PROVIDER } from '../key-management/key-provider.constants.js';
 import { KeyProviderError } from '../key-management/key-provider.error.js';
-import { KeyEncryptionProvider } from '../key-management/providers/key-encryption-provider.interface.js';
+import type {
+  KeyEncryptionProvider,
+  RotationClaimedItemRow,
+  RotationClaimedJobRow,
+  RotationGroupRow,
+  RotationJobCountsRow,
+} from '../types/index.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { CryptoError } from '../crypto/crypto.error.js';
 import { MetricsService } from '../metrics/metrics.service.js';
-
-interface ClaimedJobRow {
-  id: string;
-  tenant_id: string;
-  target_kek_version: number;
-  created_by: string | null;
-  completed_at: Date | null;
-}
-
-interface ClaimedItemRow {
-  id: string;
-  job_id: string;
-  tenant_id: string;
-  secret_group_id: string;
-  source_kek_version: number;
-  target_kek_version: number;
-  attempts: number;
-}
-
-interface GroupRow {
-  id: string;
-  status: string;
-  payload_version: number;
-  revision: number;
-  row_version: number;
-  kek_version: number;
-  wrapped_dek: Buffer;
-}
-
-interface JobCountsRow {
-  total: number;
-  succeeded: number;
-  failed: number;
-  skipped: number;
-  pending: number;
-}
 
 class ConcurrencyConflictError extends Error {}
 
@@ -124,7 +94,7 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
           WHERE j.id = next_job.id
          RETURNING j.id, j.tenant_id, j.target_kek_version, j.created_by, j.completed_at`,
       );
-      const job = updateReturningRows<ClaimedJobRow>(claimedResult)[0];
+      const job = updateReturningRows<RotationClaimedJobRow>(claimedResult)[0];
       if (!job) {
         return;
       }
@@ -134,7 +104,7 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async processJob(job: ClaimedJobRow): Promise<void> {
+  private async processJob(job: RotationClaimedJobRow): Promise<void> {
     const batchSize = this.config.rotationBatchSize;
     for (;;) {
       const itemsResult = await this.dataSource.query(
@@ -162,7 +132,7 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
                    i.source_kek_version, i.target_kek_version, i.attempts`,
         [job.id, batchSize, this.workerId],
       );
-      const items = updateReturningRows<ClaimedItemRow>(itemsResult);
+      const items = updateReturningRows<RotationClaimedItemRow>(itemsResult);
       if (items.length === 0) {
         break;
       }
@@ -173,14 +143,14 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
     await this.recalculateJob(job);
   }
 
-  private async processItem(job: ClaimedJobRow, item: ClaimedItemRow): Promise<void> {
+  private async processItem(job: RotationClaimedJobRow, item: RotationClaimedItemRow): Promise<void> {
     const targetKekVersion = Number(job.target_kek_version);
     const rows = (await this.dataSource.query(
       `SELECT id, status, payload_version, revision, row_version, kek_version, wrapped_dek
          FROM secret_groups
         WHERE id = $1 AND tenant_id = $2`,
       [item.secret_group_id, item.tenant_id],
-    )) as GroupRow[];
+    )) as RotationGroupRow[];
     const group = rows[0];
     if (!group || group.status !== 'ACTIVE') {
       await this.finishItem(item.id, 'SKIPPED', 'group_not_active');
@@ -294,7 +264,7 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
     this.metrics.rotationItemsTotal.inc({ outcome: status.toLowerCase() });
   }
 
-  private async retryOrFailItem(item: ClaimedItemRow, errorCode: string): Promise<void> {
+  private async retryOrFailItem(item: RotationClaimedItemRow, errorCode: string): Promise<void> {
     const maxAttempts = this.config.rotationMaxAttempts;
     if (Number(item.attempts) >= maxAttempts) {
       await this.finishItem(item.id, 'FAILED', errorCode);
@@ -314,7 +284,7 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private async recalculateJob(job: ClaimedJobRow): Promise<void> {
+  private async recalculateJob(job: RotationClaimedJobRow): Promise<void> {
     const countRows = (await this.dataSource.query(
       `SELECT count(*)::int AS total,
               count(*) FILTER (WHERE status = 'SUCCEEDED')::int AS succeeded,
@@ -324,7 +294,7 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
          FROM key_rotation_job_items
         WHERE job_id = $1`,
       [job.id],
-    )) as JobCountsRow[];
+    )) as RotationJobCountsRow[];
     const counts = countRows[0] ?? { total: 0, succeeded: 0, failed: 0, skipped: 0, pending: 0 };
     const status =
       Number(counts.pending) > 0

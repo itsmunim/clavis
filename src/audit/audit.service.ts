@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager, QueryDeepPartialEntity } from 'typeorm';
-import { AuditEventInput } from './audit.types.js';
+import type { AuditEventInput } from '../types/index.js';
 import { AuditEventEntity } from './entities/audit-event.entity.js';
 
 @Injectable()

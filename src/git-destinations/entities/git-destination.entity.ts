@@ -1,9 +1,5 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
-
-export type GitProviderName = 'GITHUB' | 'GITLAB';
-export type GitSyncMode = 'DIRECT_COMMIT' | 'PULL_REQUEST' | 'MERGE_REQUEST';
-export type GitDeletionPolicy = 'DELETE' | 'TOMBSTONE';
-export type GitDestinationStatus = 'ACTIVE' | 'PAUSED' | 'ERROR';
+import type { GitDeletionPolicy, GitDestinationStatus, GitFileExtension, GitProviderName, GitSyncMode } from '../../types/index.js';
 
 @Entity({ name: 'git_destinations' })
 export class GitDestinationEntity {
@@ -38,7 +34,7 @@ export class GitDestinationEntity {
   basePath!: string;
 
   @Column({ type: 'text', name: 'file_extension' })
-  fileExtension!: 'json' | 'yaml';
+  fileExtension!: GitFileExtension;
 
   @Column({ type: 'text', name: 'output_template', nullable: true })
   outputTemplate!: string | null;

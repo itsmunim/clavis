@@ -1,20 +1,15 @@
-import { Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
 import { GitSyncError } from '../git-sync.error.js';
-import {
+import type {
+  GitHubContentResponse,
   GitConnectionTestResult,
   GitDestinationRuntimeConfig,
   GitRemoteFile,
   GitSyncProvider,
   GitWriteResult,
-} from './git-provider.interface.js';
+} from '../../types/index.js';
 import { encodePathSegments, requestJson } from './provider-http.js';
 import { hashRemoteContent } from './remote-file-hash.js';
-
-interface GitHubContentResponse {
-  sha?: string;
-  content?: string;
-  encoding?: string;
-}
 
 const GITHUB_API = 'https://api.github.com';
 
@@ -72,7 +67,7 @@ export class GitHubProvider implements GitSyncProvider {
       'GET',
       `/git/ref/heads/${encodePathSegments(branch)}`,
       undefined,
-      [404],
+      [HttpStatus.NOT_FOUND],
     );
     if (!data) {
       return null;
@@ -144,7 +139,7 @@ export class GitHubProvider implements GitSyncProvider {
       'GET',
       `/contents/${encodePathSegments(path)}?ref=${encodeURIComponent(ref)}`,
       undefined,
-      [404],
+      [HttpStatus.NOT_FOUND],
     );
     if (!data || Array.isArray(data)) {
       return { exists: false, content: null, sha: null, hash: null };
@@ -192,7 +187,7 @@ export class GitHubProvider implements GitSyncProvider {
   private mapConflict(error: unknown): unknown {
     if (
       error instanceof GitSyncError &&
-      (error.status === 409 || (error.status === 422 && /sha/i.test(error.message)))
+      (error.status === HttpStatus.CONFLICT || (error.status === HttpStatus.UNPROCESSABLE_ENTITY && /sha/i.test(error.message)))
     ) {
       return new GitSyncError(
         'CONFLICT',
@@ -223,7 +218,7 @@ export class GitHubProvider implements GitSyncProvider {
         'GET',
         `/contents/${encodePathSegments(path)}?ref=${encodeURIComponent(branch)}`,
         undefined,
-        [404],
+        [HttpStatus.NOT_FOUND],
       );
       if (!onBranch) {
         return;

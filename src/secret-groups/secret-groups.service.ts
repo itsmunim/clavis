@@ -1,15 +1,23 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpStatus,
   Injectable,
   NotFoundException,
   PreconditionFailedException,
 } from '@nestjs/common';
+import type {
+  AuthPrincipal,
+  EncryptedPayload,
+  PlaintextSecretGroupResponse,
+  RenderKubernetesSecretResult,
+  SecretGroupListResponse,
+  SecretGroupResponse,
+} from '../types/index.js';
 import { randomUUID } from 'node:crypto';
 import { EntityManager } from 'typeorm';
 import { stringify as stringifyYaml } from 'yaml';
 import { AuditService } from '../audit/audit.service.js';
-import { AuthPrincipal } from '../auth/principal.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
 import { isUniqueViolation } from '../common/database/pg-errors.js';
 import { buildKubernetesSecretManifest } from '../common/kubernetes/kubernetes-secret.js';
@@ -33,7 +41,6 @@ import {
   validateTags,
 } from '../common/validation/validation.js';
 import { PayloadCryptoService } from '../crypto/payload-crypto.service.js';
-import { EncryptedPayload } from '../crypto/payload-crypto.types.js';
 import { hashRequest } from '../idempotency/request-hash.js';
 import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
@@ -44,28 +51,8 @@ import { KubernetesSecretRenderDto, ListSecretGroupsQueryDto } from './dto/list-
 import { ReplaceSecretGroupPayloadDto } from './dto/replace-secret-group-payload.dto.js';
 import { UpdateSecretGroupMetadataDto } from './dto/update-secret-group-metadata.dto.js';
 import { SecretGroupEntity } from './entities/secret-group.entity.js';
-import { SecretGroupResponse, toSecretGroupResponse } from './secret-groups.mapper.js';
+import { toSecretGroupResponse } from './secret-groups.mapper.js';
 import { SecretGroupsRepository } from './secret-groups.repository.js';
-
-export interface SecretGroupListResponse {
-  items: SecretGroupResponse[];
-  pagination: { limit: number; offset: number; total: number };
-}
-
-export interface KubernetesSecretRenderResult {
-  format: 'json' | 'yaml';
-  manifest: Record<string, unknown>;
-  yaml?: string;
-}
-
-export interface PlaintextSecretGroupResponse {
-  tenantId: string;
-  secretGroupId: string;
-  name: string;
-  payloadVersion: number;
-  revision: number;
-  data: Record<string, string>;
-}
 
 @Injectable()
 export class SecretGroupsService {
@@ -121,7 +108,7 @@ export class SecretGroupsService {
           tags,
           syncLocation: dto.syncLocation ?? null,
         }),
-        responseStatus: 201,
+        responseStatus: HttpStatus.CREATED,
         handler: async (manager) => {
           const existing = await this.secretGroups.findByName(tenantId, name, manager);
           if (existing) {
@@ -570,7 +557,7 @@ export class SecretGroupsService {
     dto: KubernetesSecretRenderDto,
     principal: AuthPrincipal,
     requestId: string | null,
-  ): Promise<KubernetesSecretRenderResult> {
+  ): Promise<RenderKubernetesSecretResult> {
     this.access.assertAccess(principal, tenantId);
     await this.requireTenant(tenantId, true);
 

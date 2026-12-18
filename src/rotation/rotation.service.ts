@@ -1,107 +1,34 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import type {
+  AuthPrincipal,
+  KeyEncryptionProvider,
+  KeyVersionResponse,
+  RewrapJobResponse,
+  RotateKeyResponse,
+  RotationJobRow,
+  RotationKeyVersionRow,
+  RotationTenantRow,
+  StartRewrapResponse,
+} from '../types/index.js';
 import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../audit/audit.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
-import { AuthPrincipal } from '../auth/principal.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
 import { mapCryptoErrorToHttp } from '../common/errors/crypto-error.mapper.js';
 import { hashRequest } from '../idempotency/request-hash.js';
 import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { KEY_ENCRYPTION_PROVIDER } from '../key-management/key-provider.constants.js';
-import { KeyEncryptionProvider } from '../key-management/providers/key-encryption-provider.interface.js';
 import { RotateKeyDto } from './dto/rotate-key.dto.js';
 import { RetireKeyDto } from './dto/retire-key.dto.js';
 import { StartRewrapDto } from './dto/start-rewrap.dto.js';
-
-interface TenantRow {
-  id: string;
-  status: string;
-  active_kek_version: number;
-}
-
-interface KeyVersionRow {
-  version: number;
-  status: string;
-  provider: string;
-  provider_key_id: string | null;
-  wrapping_algorithm: string;
-  created_at: Date | string;
-  activated_at: Date | string | null;
-  retired_at: Date | string | null;
-  created_by: string | null;
-}
-
-interface JobRow {
-  id: string;
-  tenant_id: string;
-  target_kek_version: number;
-  source_versions: number[];
-  status: string;
-  total: number;
-  processed: number;
-  succeeded: number;
-  failed: number;
-  skipped: number;
-  last_error_summary: string | null;
-  created_by: string | null;
-  created_at: Date | string;
-  started_at: Date | string | null;
-  completed_at: Date | string | null;
-  updated_at: Date | string;
-}
-
-export interface KeyVersionResponse {
-  version: number;
-  status: string;
-  provider: string;
-  providerKeyId: string | null;
-  wrappingAlgorithm: string;
-  createdAt: string;
-  activatedAt: string | null;
-  retiredAt: string | null;
-  createdBy: string | null;
-}
-
-export interface RotateKeyResponse {
-  tenantId: string;
-  previousActiveVersion: number;
-  newActiveVersion: number;
-  status: 'ACTIVE';
-  rewrapRequired: boolean;
-  rewrapJobId?: string;
-}
-
-export interface StartRewrapResponse {
-  jobId: string;
-  tenantId: string;
-  sourceVersions: number[];
-  targetKekVersion: number;
-  status: 'QUEUED';
-}
-
-export interface RewrapJobResponse {
-  jobId: string;
-  tenantId: string;
-  targetKekVersion: number;
-  status: string;
-  total: number;
-  processed: number;
-  succeeded: number;
-  failed: number;
-  skipped: number;
-  createdAt: string;
-  startedAt: string | null;
-  completedAt: string | null;
-  updatedAt: string;
-  lastErrorSummary: string | null;
-}
 
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
@@ -137,14 +64,14 @@ export class RotationService {
       scope: `key:rotate:${tenantId}`,
       key: idempotencyKey,
       requestHash: hashRequest({ reason, autoRewrap: dto.autoRewrap ?? false }),
-      responseStatus: 201,
+      responseStatus: HttpStatus.CREATED,
       handler: async (manager) => {
         const tenant = await this.lockTenant(manager, tenantId);
         if (tenant.status !== 'ACTIVE') {
           throw new ConflictException('Tenant is not active');
         }
 
-        const keys: KeyVersionRow[] = await manager.query(
+        const keys: RotationKeyVersionRow[] = await manager.query(
           `SELECT version, status FROM tenant_key_versions WHERE tenant_id = $1 ORDER BY version DESC`,
           [tenantId],
         );
@@ -257,7 +184,7 @@ export class RotationService {
     if (!tenant || tenant.status === 'DELETED') {
       throw new NotFoundException('Tenant not found');
     }
-    const rows: KeyVersionRow[] = await this.dataSource.query(
+    const rows: RotationKeyVersionRow[] = await this.dataSource.query(
       `SELECT version, status, provider, provider_key_id, wrapping_algorithm,
               created_at, activated_at, retired_at, created_by
          FROM tenant_key_versions
@@ -299,7 +226,7 @@ export class RotationService {
 
     return this.dataSource.transaction(async (manager) => {
       const tenant = await this.lockTenant(manager, tenantId);
-      const rows: KeyVersionRow[] = await manager.query(
+      const rows: RotationKeyVersionRow[] = await manager.query(
         `SELECT version, status, provider, provider_key_id, wrapping_algorithm,
                 created_at, activated_at, retired_at, created_by
            FROM tenant_key_versions
@@ -402,7 +329,7 @@ export class RotationService {
         targetKekVersion: dto.targetKekVersion ?? null,
         includeRetainedVersions: dto.includeRetainedVersions ?? true,
       }),
-      responseStatus: 202,
+      responseStatus: HttpStatus.ACCEPTED,
       handler: async (manager) => {
         const tenant = await this.lockTenant(manager, tenantId);
         if (tenant.status !== 'ACTIVE') {
@@ -442,7 +369,7 @@ export class RotationService {
     principal: AuthPrincipal,
   ): Promise<RewrapJobResponse> {
     this.access.assertAccess(principal, tenantId);
-    const rows: JobRow[] = await this.dataSource.query(
+    const rows: RotationJobRow[] = await this.dataSource.query(
       `SELECT * FROM key_rotation_jobs WHERE id = $1 AND tenant_id = $2`,
       [jobId, tenantId],
     );
@@ -526,16 +453,16 @@ export class RotationService {
     return { jobId, sourceVersions, total: groups.length };
   }
 
-  private async findTenant(tenantId: string): Promise<TenantRow | null> {
-    const rows: TenantRow[] = await this.dataSource.query(
+  private async findTenant(tenantId: string): Promise<RotationTenantRow | null> {
+    const rows: RotationTenantRow[] = await this.dataSource.query(
       `SELECT id, status, active_kek_version FROM tenants WHERE id = $1`,
       [tenantId],
     );
     return rows[0] ?? null;
   }
 
-  private async lockTenant(manager: EntityManager, tenantId: string): Promise<TenantRow> {
-    const rows: TenantRow[] = await manager.query(
+  private async lockTenant(manager: EntityManager, tenantId: string): Promise<RotationTenantRow> {
+    const rows: RotationTenantRow[] = await manager.query(
       `SELECT id, status, active_kek_version FROM tenants WHERE id = $1 FOR UPDATE`,
       [tenantId],
     );
@@ -546,7 +473,7 @@ export class RotationService {
     return tenant;
   }
 
-  private toJobResponse(job: JobRow): RewrapJobResponse {
+  private toJobResponse(job: RotationJobRow): RewrapJobResponse {
     return {
       jobId: job.id,
       tenantId: job.tenant_id,

@@ -1,20 +1,14 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import type { EncryptedGitCredential, GitProviderName } from '../types/index.js';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { AppConfigService } from '../common/config/app-config.service.js';
-import { GitProviderName } from './entities/git-destination.entity.js';
 
 const KEY_BYTES = 32;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const CIPHER = 'aes-256-gcm';
 const FORMAT_VERSION = 1;
-
-export interface EncryptedGitCredential {
-  ciphertext: Buffer;
-  nonce: Buffer;
-  authTag: Buffer;
-}
 
 function loadKeyFile(filePath: string): Buffer {
   let raw: Buffer;

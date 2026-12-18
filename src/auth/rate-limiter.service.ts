@@ -1,19 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import type { RateLimiterWindowState, RateLimitDecision } from '../types/index.js';
 import { AppConfigService } from '../common/config/app-config.service.js';
-
-interface WindowState {
-  count: number;
-  resetAt: number;
-}
-
-export interface RateLimitDecision {
-  allowed: boolean;
-  retryAfterSeconds: number;
-}
 
 @Injectable()
 export class RateLimiterService {
-  private readonly windows = new Map<string, WindowState>();
+  private readonly windows = new Map<string, RateLimiterWindowState>();
   private lastSweep = Date.now();
 
   constructor(private readonly config: AppConfigService) {}

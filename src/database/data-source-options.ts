@@ -1,13 +1,8 @@
 import { join } from 'node:path';
+import type { DataSourceConfig } from '../types/index.js';
 import { fileURLToPath } from 'node:url';
 import { DataSource, DataSourceOptions } from 'typeorm';
 import { databaseEntities } from './entities.js';
-
-export interface DataSourceConfig {
-  url: string;
-  ssl?: boolean;
-  poolMax?: number;
-}
 
 export function buildDataSourceOptions(input: DataSourceConfig): DataSourceOptions {
   return {

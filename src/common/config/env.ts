@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Env } from '../../types/index.js';
 import { buildPostgresUrl } from './database-url.js';
 
 const booleanFromEnv = (defaultValue: boolean) =>
@@ -106,8 +107,6 @@ export const envSchema = z
     ...env,
     DATABASE_URL: buildPostgresUrl(env),
   }));
-
-export type Env = z.infer<typeof envSchema>;
 
 export function validateEnv(raw: Record<string, unknown>): Env {
   const parsed = envSchema.safeParse(raw);

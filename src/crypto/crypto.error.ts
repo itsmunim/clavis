@@ -1,13 +1,4 @@
-export type CryptoErrorCode =
-  | 'INVALID_PAYLOAD'
-  | 'INVALID_INPUT'
-  | 'UNSUPPORTED_FORMAT_VERSION'
-  | 'UNSUPPORTED_ALGORITHM'
-  | 'INVALID_CIPHERTEXT_ENVELOPE'
-  | 'INVALID_KEY_MATERIAL'
-  | 'ENCRYPTION_FAILED'
-  | 'DECRYPTION_FAILED'
-  | 'INVALID_DECRYPTED_PAYLOAD';
+import type { CryptoErrorCode } from '../types/index.js';
 
 export class CryptoError extends Error {
   readonly code: CryptoErrorCode;

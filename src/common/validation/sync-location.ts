@@ -1,27 +1,11 @@
 import { BadRequestException } from '@nestjs/common';
+import type { SyncLocationContext, SyncLocationTemplateOptions } from '../../types/index.js';
 
 const SYNC_LOCATION_MAX_LENGTH = 512;
 const PATH_SEGMENT_MAX_LENGTH = 128;
 const TOKEN_PATTERN = /\{\{([^{}]*)\}\}/g;
 const TOKEN_EXPRESSION = /^(tenant|secretGroup)\.(id|name|metadata\.[A-Za-z0-9_-]+)$/;
 const FINAL_PATH_PATTERN = /^[A-Za-z0-9._/-]+$/;
-
-export interface SyncLocationContext {
-  tenant: {
-    id: string;
-    name: string;
-    metadata: Record<string, unknown>;
-  };
-  secretGroup?: {
-    id: string;
-    name: string;
-    metadata: Record<string, unknown>;
-  };
-}
-
-export interface SyncLocationTemplateOptions {
-  allowSecretGroupTokens: boolean;
-}
 
 export const DEFAULT_TENANT_SYNC_LOCATION = 'tenants/{{tenant.id}}';
 export const DEFAULT_SECRET_GROUP_SYNC_LOCATION = 'secret-groups/{{secretGroup.id}}';

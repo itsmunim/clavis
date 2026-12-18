@@ -1,13 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-
-export interface KubernetesSecretManifest {
-  [key: string]: unknown;
-  apiVersion: 'v1';
-  kind: 'Secret';
-  metadata: { name: string; namespace: string };
-  type: string;
-  data: Record<string, string>;
-}
+import type { KubernetesSecretManifest } from '../../types/index.js';
 
 export function buildKubernetesSecretManifest(input: {
   data: Record<string, string>;

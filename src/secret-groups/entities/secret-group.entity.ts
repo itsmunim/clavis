@@ -1,5 +1,5 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
-import { SecretGroupStatus } from './secret-group-status.js';
+import type { SecretGroupStatus } from '../../types/index.js';
 
 @Entity({ name: 'secret_groups' })
 export class SecretGroupEntity {

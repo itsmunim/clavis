@@ -12,12 +12,11 @@ import {
 } from '@nestjs/common';
 import { CurrentPrincipal, RequestId } from '../auth/decorators/current-principal.decorator.js';
 import { RequireScopes } from '../auth/decorators/require-scopes.decorator.js';
-import { AuthPrincipal } from '../auth/principal.js';
+import type { AuthPrincipal, TenantResponse } from '../types/index.js';
 import { SCOPES } from '../auth/scopes.js';
 import { normalizeIdempotencyKey } from '../idempotency/idempotency.service.js';
 import { CreateTenantDto } from './dto/create-tenant.dto.js';
 import { UpdateTenantDto } from './dto/update-tenant.dto.js';
-import { TenantResponse } from './tenants.mapper.js';
 import { TenantsService } from './tenants.service.js';
 
 @Controller('tenants')

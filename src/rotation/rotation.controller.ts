@@ -12,19 +12,19 @@ import {
 } from '@nestjs/common';
 import { CurrentPrincipal, RequestId } from '../auth/decorators/current-principal.decorator.js';
 import { RequireScopes } from '../auth/decorators/require-scopes.decorator.js';
-import { AuthPrincipal } from '../auth/principal.js';
+import type {
+  AuthPrincipal,
+  KeyVersionResponse,
+  RewrapJobResponse,
+  RotateKeyResponse,
+  StartRewrapResponse,
+} from '../types/index.js';
 import { SCOPES } from '../auth/scopes.js';
 import { normalizeIdempotencyKey } from '../idempotency/idempotency.service.js';
 import { RetireKeyDto } from './dto/retire-key.dto.js';
 import { RotateKeyDto } from './dto/rotate-key.dto.js';
 import { StartRewrapDto } from './dto/start-rewrap.dto.js';
-import {
-  KeyVersionResponse,
-  RewrapJobResponse,
-  RotateKeyResponse,
-  RotationService,
-  StartRewrapResponse,
-} from './rotation.service.js';
+import { RotationService } from './rotation.service.js';
 
 @Controller('tenants/:tenantId')
 export class RotationController {

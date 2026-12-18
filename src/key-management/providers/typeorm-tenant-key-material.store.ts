@@ -1,18 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import {
+import type {
   KeyVersionStatus,
   TenantKeyMaterialRecord,
+  TenantKeyMaterialRow,
   TenantKeyMaterialStore,
-} from './key-encryption-provider.interface.js';
-
-interface TenantKeyRow {
-  provider: string;
-  provider_key_id: string | null;
-  wrapped_key_material: Buffer | null;
-  wrapping_algorithm: string;
-  status: string;
-}
+} from '../../types/index.js';
 
 const VALID_STATUSES: KeyVersionStatus[] = [
   'PREPARING',
@@ -23,16 +16,14 @@ const VALID_STATUSES: KeyVersionStatus[] = [
 ];
 
 @Injectable()
-export class TypeOrmTenantKeyMaterialStore extends TenantKeyMaterialStore {
-  constructor(private readonly dataSource: DataSource) {
-    super();
-  }
+export class TypeOrmTenantKeyMaterialStore implements TenantKeyMaterialStore {
+  constructor(private readonly dataSource: DataSource) {}
 
-  override async getTenantKeyMaterial(input: {
+  async getTenantKeyMaterial(input: {
     tenantId: string;
     version: number;
   }): Promise<TenantKeyMaterialRecord | null> {
-    const rows: TenantKeyRow[] = await this.dataSource.query(
+    const rows: TenantKeyMaterialRow[] = await this.dataSource.query(
       `SELECT provider, provider_key_id, wrapped_key_material, wrapping_algorithm, status
          FROM tenant_key_versions
         WHERE tenant_id = $1 AND version = $2`,

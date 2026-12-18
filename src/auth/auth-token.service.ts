@@ -2,7 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { jwtVerify } from 'jose';
 import { AppConfigService } from '../common/config/app-config.service.js';
 import { loadAuthJwtSecret } from './auth-secret.loader.js';
-import { AuthPrincipal } from './principal.js';
+import type { AuthPrincipal } from '../types/index.js';
 
 function readStringArray(value: unknown): string[] | null {
   if (value === undefined) {

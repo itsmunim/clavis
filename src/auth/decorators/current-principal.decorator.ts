@@ -1,5 +1,5 @@
 import { createParamDecorator, ExecutionContext } from '@nestjs/common';
-import { AuthPrincipal, AuthenticatedRequest } from '../principal.js';
+import type { AuthPrincipal, AuthenticatedRequest } from '../../types/index.js';
 
 export const CurrentPrincipal = createParamDecorator(
   (_data: unknown, context: ExecutionContext): AuthPrincipal => {
