@@ -9,7 +9,7 @@
 
 # Clavis
 
-**Clavis** is Latin for *key*. Clavis is a small, opinionated, multi-tenant
+**Clavis** is Latin for _key_. Clavis is a small, opinionated, multi-tenant
 secret manager for Kubernetes.
 
 - Secret groups are encrypted in PostgreSQL.
@@ -24,7 +24,21 @@ tenant KEKs, tenant KEKs wrap per-secret-group DEKs, and DEKs encrypt payloads
 with AES-256-GCM. A future KMS adapter can replace the root-key provider without
 changing the API.
 
-## Core flow
+## Table of contents
+
+- [Overview](#overview)
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Authentication](#authentication)
+- [API](#api)
+- [Architecture](#architecture)
+- [Deployment](#deployment)
+- [Development](#development)
+- [Security audit](#security-audit)
+- [Security notes](#security-notes)
+
+## Overview
 
 Clavis has one authoritative encrypted store (PostgreSQL) and two delivery
 modes for Kubernetes Secrets:
@@ -77,6 +91,288 @@ A privileged `GET /tenants/:tenantId/secret-groups/:secretGroupId/plaintext`
 endpoint is also available for direct plaintext reads from PostgreSQL; it is
 omitted above to keep the diagrams focused on Kubernetes Secret delivery.
 
+## Features
+
+Implemented:
+
+- Tenant and secret-group CRUD with optimistic concurrency (`If-Match`) and
+  idempotent create.
+- AES-256-GCM envelope encryption with `PLATFORM_ROOT_KEY_FILE`.
+- Static HS256 JWT auth with `sub`, `scopes`, and `tenants` claims.
+- Plaintext secret-group read and Kubernetes Secret rendering.
+- Reverse rendering from Git `EncryptedTenant` + `EncryptedSecretGroup`
+  documents.
+- Key rotation, asynchronous rewrap jobs, key listing, and retirement.
+- Git destinations as top-level repository constructs (GitLab first; GitHub
+  also supported), tenant-to-destination links, encrypted destination
+  credentials, preview/dry-run/test/sync/status APIs, and a
+  PostgreSQL-outbox-driven sync worker.
+- Tenant and secret-group Git projections under a tenant-owned path.
+- Transactional outbox, audit records, health endpoints, Prometheus metrics,
+  and per-process rate limiting.
+- Swagger UI at `/docs` and OpenAPI JSON at `/docs-json`.
+
+Not included in this release: OIDC, Vault Transit, external KMS/HSM, and
+Git-to-database import. Those are future extensions.
+
+## Quick start
+
+```sh
+./scripts/generate-root-key.sh
+docker compose up -d postgres
+DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
+  pnpm migration:run
+# After changing entities:
+DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
+  pnpm migration:generate
+PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key" \
+AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret" \
+GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key" \
+  pnpm start:dev
+```
+
+Open `http://localhost:3000/docs` to try the API.
+
+### Try the API with Swagger
+
+1. Copy the local token from `secrets/auth-jwt-token`:
+
+   ```sh
+   cat secrets/auth-jwt-token
+   # macOS: pbcopy < secrets/auth-jwt-token
+   ```
+
+2. Open `http://localhost:3000/docs`, choose **Authorize**, and paste the JWT.
+   Do not include the `Bearer` prefix; Swagger adds it.
+3. Call `POST /api/v1/tenants` with a body such as:
+
+   ```json
+   { "name": "acme" }
+   ```
+
+4. Use the returned `tenantId` to create a secret group:
+
+   ```json
+   {
+     "name": "db-creds",
+     "data": { "username": "app", "password": "new-s3cr3t" }
+   }
+   ```
+
+To exercise Git projection, first create a destination at
+`POST /api/v1/git-destinations`, then create or update a tenant with
+`gitDestinationId`, and use `POST /api/v1/git-destinations/:id/sync`.
+
+Swagger persists the authorization in the browser after a page reload. For a
+curl check, use:
+
+```sh
+curl -sS http://localhost:3000/api/v1/tenants \
+  -H "Authorization: Bearer $(cat secrets/auth-jwt-token)"
+```
+
+## Configuration
+
+Copy `.env.example`, then generate the local secrets and Swagger token:
+
+```sh
+./scripts/generate-root-key.sh
+export PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key"
+export AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret"
+export GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key"
+```
+
+The script writes a local JWT to `secrets/auth-jwt-token`. It has all local
+development scopes and access to every tenant (`tenants: ["*"]`), expires in 30
+days by default, and is for local use only. Rerun the script to refresh it. Set
+`AUTH_JWT_TOKEN_TTL_DAYS` to change the lifetime.
+
+Required database configuration is either:
+
+- `DATABASE_URL`, or
+- `DATABASE_HOST`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, and
+  `DATABASE_DBNAME`.
+
+`DATABASE_URL` takes precedence when both forms are present.
+
+| Variable                 | Default  | Purpose                                                 |
+| ------------------------ | -------- | ------------------------------------------------------- |
+| `DATABASE_URL`           | unset    | PostgreSQL connection URL; alternative to discrete vars |
+| `DATABASE_HOST`          | unset    | PostgreSQL host when not using `DATABASE_URL`           |
+| `DATABASE_PORT`          | `5432`   | PostgreSQL port                                         |
+| `DATABASE_USERNAME`      | unset    | PostgreSQL user                                         |
+| `DATABASE_PASSWORD`      | unset    | PostgreSQL password                                     |
+| `DATABASE_DBNAME`        | unset    | PostgreSQL database                                     |
+| `DATABASE_SSL`           | `false`  | Enable PostgreSQL TLS                                   |
+| `PLATFORM_ROOT_KEY_FILE` | required | 32-byte platform root key, base64/hex/raw               |
+| `AUTH_JWT_SECRET_FILE`   | required | HS256 signing secret                                    |
+
+Common optional settings:
+
+| Variable                             | Default | Purpose                                                          |
+| ------------------------------------ | ------- | ---------------------------------------------------------------- |
+| `ROLE`                               | `all`   | `all`, `api`, or `worker`                                        |
+| `PORT`                               | `3000`  | HTTP port                                                        |
+| `DATABASE_POOL_MAX`                  | `20`    | PostgreSQL pool size per process                                 |
+| `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` | unset   | 32-byte key for Git credentials; required to create destinations |
+| `RATE_LIMIT_ENABLED`                 | `true`  | Per-process fixed-window limit                                   |
+| `OUTBOX_POLL_INTERVAL_MS`            | `1000`  | Git sync worker poll interval                                    |
+| `LOG_LEVEL`                          | `info`  | `fatal` … `trace`, or `silent`                                   |
+
+The root key and Git credential key must never be committed or baked into
+images.
+
+## Authentication
+
+Tokens are HS256 JWTs signed with `AUTH_JWT_SECRET_FILE`:
+
+```json
+{
+  "sub": "operator-1",
+  "scopes": [
+    "tenant:create",
+    "secret-group:create",
+    "secret-group:read-plaintext"
+  ],
+  "tenants": ["*"]
+}
+```
+
+The guard runs globally. `/health/live`, `/health/ready`, and `/metrics` are
+public. Tenant access is checked in addition to scopes.
+
+### Supported scopes
+
+The complete `scopes` list supported by the JWT guard is:
+
+| Scope                         | Grants                                            |
+| ----------------------------- | ------------------------------------------------- |
+| `tenant:create`               | Create tenants                                    |
+| `tenant:read`                 | Read tenant metadata and list tenant key versions |
+| `tenant:update`               | Update tenant metadata and status                 |
+| `secret-group:create`         | Create secret groups                              |
+| `secret-group:read-metadata`  | Read/list secret-group metadata                   |
+| `secret-group:update`         | Update, re-encrypt, or restore secret groups      |
+| `secret-group:delete`         | Delete secret groups                              |
+| `secret-group:read-plaintext` | Read plaintext and render Kubernetes Secrets      |
+| `tenant-key:rotate`           | Rotate a tenant's active KEK version              |
+| `tenant-key:rewrap`           | Start and monitor asynchronous rewrap jobs        |
+| `tenant-key:retire`           | Retire an old KEK version                         |
+| `git-destination:manage`      | Create, update, test, and run Git destinations    |
+| `audit:read`                  | Reserved for audit-event read access              |
+
+Use `tenants: ["*"]` for every tenant, or list specific tenant UUIDs to
+restrict access to those tenants only.
+
+## API
+
+All routes are under `/api/v1` except health and metrics.
+
+```text
+POST   /tenants
+GET    /tenants/:tenantId
+PATCH  /tenants/:tenantId
+
+POST   /tenants/:tenantId/secret-groups
+GET    /tenants/:tenantId/secret-groups
+GET    /tenants/:tenantId/secret-groups/:secretGroupId
+PUT    /tenants/:tenantId/secret-groups/:secretGroupId
+PATCH  /tenants/:tenantId/secret-groups/:secretGroupId/metadata
+DELETE /tenants/:tenantId/secret-groups/:secretGroupId
+GET    /tenants/:tenantId/secret-groups/:secretGroupId/plaintext
+POST   /tenants/:tenantId/secret-groups/:secretGroupId/kubernetes-secret
+POST   /render/kubernetes-secret
+
+POST   /tenants/:tenantId/keys/rotate
+GET    /tenants/:tenantId/keys
+POST   /tenants/:tenantId/keys/:version/retire
+POST   /tenants/:tenantId/rewrap
+GET    /tenants/:tenantId/rewrap/:jobId
+
+POST   /git-destinations
+GET    /git-destinations
+GET    /git-destinations/:destinationId
+PATCH  /git-destinations/:destinationId
+DELETE /git-destinations/:destinationId
+POST   /git-destinations/:destinationId/test
+POST   /git-destinations/:destinationId/preview
+POST   /git-destinations/:destinationId/dry-run
+POST   /git-destinations/:destinationId/sync
+GET    /git-destinations/:destinationId/sync-status
+```
+
+The full request/response schema is available in Swagger at `/docs`.
+
+### Git projection
+
+A Git destination is a repository-level construct identified by
+`provider + repositoryOwnerOrGroup + repositoryName`. Tenants reference one by
+`gitDestinationId`; that link can be set when creating a tenant or later by
+updating the tenant. A destination can be deleted only while no tenant links to
+it. The tenant owns a `syncLocation` directory; each secret group owns a
+`syncLocation` relative to that tenant directory.
+
+```text
+<basePath>/<tenant.syncLocation>/tenant.yaml
+<basePath>/<tenant.syncLocation>/<secretGroup.syncLocation>.yaml
+```
+
+Defaults:
+
+```text
+clusters/prod/tenants/<tenantId>/tenant.yaml
+clusters/prod/tenants/<tenantId>/secret-groups/<secretGroupId>.yaml
+```
+
+`EncryptedTenant` documents include the wrapped KEK versions required for
+reverse rendering. `EncryptedSecretGroup` documents contain wrapped DEKs,
+nonces, ciphertext, and authentication tags only. Plaintext, DEKs, KEKs, and Git
+credentials are never written to Git.
+
+Git sync uses the PostgreSQL outbox. The worker coalesces superseded events,
+reads the latest database state, compares remote content before writing, retries
+transient provider errors with backoff, and projects deletions as tombstones by
+default.
+
+### Reverse rendering
+
+```http
+POST /api/v1/render/kubernetes-secret
+Authorization: Bearer <jwt with secret-group:read-plaintext>
+Content-Type: application/json
+
+{
+  "tenant": { "...": "EncryptedTenant from Git" },
+  "secretGroup": { "...": "EncryptedSecretGroup from Git" },
+  "name": "db-creds",
+  "namespace": "default",
+  "format": "json"
+}
+```
+
+The endpoint validates that the group belongs to the tenant, the tenant and
+group are active, the referenced KEK version is present, and the payload
+decrypts with `PLATFORM_ROOT_KEY_FILE`. It does not use the database.
+
+### Key rotation
+
+```text
+POST /tenants/:tenantId/keys/rotate
+GET  /tenants/:tenantId/keys
+POST /tenants/:tenantId/keys/:version/retire
+POST /tenants/:tenantId/rewrap
+GET  /tenants/:tenantId/rewrap/:jobId
+```
+
+Rotation creates and activates a new KEK version. Rewrap is asynchronous and
+rewraps DEKs without changing payload ciphertext or payload versions. Retained
+soft-deleted secret groups are rewrapped without changing their deletion state
+or republishing an active Git document. Retirement requires `{"confirm":true}`
+and is blocked while any secret group still references the version, including
+retained deleted rows, or while unfinished Git outbox events remain for secret
+groups. Rewrap job responses include `gitProjection` counts so database
+completion can be distinguished from successful Git delivery.
+
 ## Architecture
 
 Clavis ships as one image with three runtime roles:
@@ -126,135 +422,7 @@ If no destination is linked, no Git outbox events are created and the Git sync
 loop has nothing to do. The worker role also processes async key-rewrap jobs,
 which are independent of Git destinations.
 
-## Status
-
-Implemented:
-
-- Tenant and secret-group CRUD with optimistic concurrency (`If-Match`) and
-  idempotent create.
-- AES-256-GCM envelope encryption with `PLATFORM_ROOT_KEY_FILE`.
-- Static HS256 JWT auth with `sub`, `scopes`, and `tenants` claims.
-- Plaintext secret-group read and Kubernetes Secret rendering.
-- Reverse rendering from Git `EncryptedTenant` + `EncryptedSecretGroup`
-  documents.
-- Key rotation, asynchronous rewrap jobs, key listing, and retirement.
-- Git destinations as top-level repository constructs (GitLab first; GitHub
-  also supported), tenant-to-destination links, encrypted destination
-  credentials, preview/dry-run/test/sync/status APIs, and a
-  PostgreSQL-outbox-driven sync worker.
-- Tenant and secret-group Git projections under a tenant-owned path.
-- Transactional outbox, audit records, health endpoints, Prometheus metrics,
-  and per-process rate limiting.
-- Swagger UI at `/docs` and OpenAPI JSON at `/docs-json`.
-
-Not included in this release: OIDC, Vault Transit, external KMS/HSM, and
-Git-to-database import. Those are future extensions.
-
-## Configuration
-
-Copy `.env.example`, then generate the local secrets and Swagger token:
-
-```sh
-./scripts/generate-root-key.sh
-export PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key"
-export AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret"
-export GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key"
-```
-
-The script writes a local JWT to `secrets/auth-jwt-token`. It has all local
-development scopes and access to every tenant (`tenants: ["*"]`), expires in 30
-days by default, and is for local use only. Rerun the script to refresh it. Set
-`AUTH_JWT_TOKEN_TTL_DAYS` to change the lifetime.
-
-Required database configuration is either:
-
-- `DATABASE_URL`, or
-- `DATABASE_HOST`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, and
-  `DATABASE_DBNAME`.
-
-`DATABASE_URL` takes precedence when both forms are present.
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `DATABASE_URL` | unset | PostgreSQL connection URL; alternative to discrete vars |
-| `DATABASE_HOST` | unset | PostgreSQL host when not using `DATABASE_URL` |
-| `DATABASE_PORT` | `5432` | PostgreSQL port |
-| `DATABASE_USERNAME` | unset | PostgreSQL user |
-| `DATABASE_PASSWORD` | unset | PostgreSQL password |
-| `DATABASE_DBNAME` | unset | PostgreSQL database |
-| `DATABASE_SSL` | `false` | Enable PostgreSQL TLS |
-| `PLATFORM_ROOT_KEY_FILE` | required | 32-byte platform root key, base64/hex/raw |
-| `AUTH_JWT_SECRET_FILE` | required | HS256 signing secret |
-
-Common optional settings:
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `ROLE` | `all` | `all`, `api`, or `worker` |
-| `PORT` | `3000` | HTTP port |
-| `DATABASE_POOL_MAX` | `20` | PostgreSQL pool size per process |
-| `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` | unset | 32-byte key for Git credentials; required to create destinations |
-| `RATE_LIMIT_ENABLED` | `true` | Per-process fixed-window limit |
-| `OUTBOX_POLL_INTERVAL_MS` | `1000` | Git sync worker poll interval |
-| `LOG_LEVEL` | `info` | `fatal` … `trace`, or `silent` |
-
-The root key and Git credential key must never be committed or baked into
-images.
-
-## Local development
-
-```sh
-./scripts/generate-root-key.sh
-docker compose up -d postgres
-DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
-  pnpm migration:run
-# After changing entities:
-DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
-  pnpm migration:generate
-PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key" \
-AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret" \
-GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key" \
-  pnpm start:dev
-```
-
-Open `http://localhost:3000/docs` to try the API.
-
-### Try the API with Swagger
-
-1. Copy the local token from `secrets/auth-jwt-token`:
-
-   ```sh
-   cat secrets/auth-jwt-token
-   # macOS: pbcopy < secrets/auth-jwt-token
-   ```
-
-2. Open `http://localhost:3000/docs`, choose **Authorize**, and paste the JWT.
-   Do not include the `Bearer` prefix; Swagger adds it.
-3. Call `POST /api/v1/tenants` with a body such as:
-
-   ```json
-   { "name": "acme" }
-   ```
-
-4. Use the returned `tenantId` to create a secret group:
-
-   ```json
-   { "name": "db-creds", "data": { "username": "app", "password": "new-s3cr3t" } }
-   ```
-
-To exercise Git projection, first create a destination at
-`POST /api/v1/git-destinations`, then create or update a tenant with
-`gitDestinationId`, and use `POST /api/v1/git-destinations/:id/sync`.
-
-Swagger persists the authorization in the browser after a page reload. For a
-curl check, use:
-
-```sh
-curl -sS http://localhost:3000/api/v1/tenants \
-  -H "Authorization: Bearer $(cat secrets/auth-jwt-token)"
-```
-
-## Run the published image
+## Deployment
 
 Images are built and pushed to GitHub Container Registry by the CI workflow in
 this repository:
@@ -356,187 +524,41 @@ it to at least one tenant with a valid provider credential. Without a linked
 destination, no Git outbox events are created; workers then only have async
 key-rewrap work (if any).
 
-## Authentication
+## Development
 
-Tokens are HS256 JWTs signed with `AUTH_JWT_SECRET_FILE`:
-
-```json
-{
-  "sub": "operator-1",
-  "scopes": ["tenant:create", "secret-group:create", "secret-group:read-plaintext"],
-  "tenants": ["*"]
-}
-```
-
-The guard runs globally. `/health/live`, `/health/ready`, and `/metrics` are
-public. Tenant access is checked in addition to scopes.
-
-### Supported scopes
-
-The complete `scopes` list supported by the JWT guard is:
-
-| Scope | Grants |
-| --- | --- |
-| `tenant:create` | Create tenants |
-| `tenant:read` | Read tenant metadata and list tenant key versions |
-| `tenant:update` | Update tenant metadata and status |
-| `secret-group:create` | Create secret groups |
-| `secret-group:read-metadata` | Read/list secret-group metadata |
-| `secret-group:update` | Update, re-encrypt, or restore secret groups |
-| `secret-group:delete` | Delete secret groups |
-| `secret-group:read-plaintext` | Read plaintext and render Kubernetes Secrets |
-| `tenant-key:rotate` | Rotate a tenant's active KEK version |
-| `tenant-key:rewrap` | Start and monitor asynchronous rewrap jobs |
-| `tenant-key:retire` | Retire an old KEK version |
-| `git-destination:manage` | Create, update, test, and run Git destinations |
-| `audit:read` | Reserved for audit-event read access |
-
-Use `tenants: ["*"]` for every tenant, or list specific tenant UUIDs to
-restrict access to those tenants only.
-
-## API overview
-
-All routes are under `/api/v1` except health and metrics.
-
-```text
-POST   /tenants
-GET    /tenants/:tenantId
-PATCH  /tenants/:tenantId
-
-POST   /tenants/:tenantId/secret-groups
-GET    /tenants/:tenantId/secret-groups
-GET    /tenants/:tenantId/secret-groups/:secretGroupId
-PUT    /tenants/:tenantId/secret-groups/:secretGroupId
-PATCH  /tenants/:tenantId/secret-groups/:secretGroupId/metadata
-DELETE /tenants/:tenantId/secret-groups/:secretGroupId
-GET    /tenants/:tenantId/secret-groups/:secretGroupId/plaintext
-POST   /tenants/:tenantId/secret-groups/:secretGroupId/kubernetes-secret
-POST   /render/kubernetes-secret
-
-POST   /tenants/:tenantId/keys/rotate
-GET    /tenants/:tenantId/keys
-POST   /tenants/:tenantId/keys/:version/retire
-POST   /tenants/:tenantId/rewrap
-GET    /tenants/:tenantId/rewrap/:jobId
-
-POST   /git-destinations
-GET    /git-destinations
-GET    /git-destinations/:destinationId
-PATCH  /git-destinations/:destinationId
-DELETE /git-destinations/:destinationId
-POST   /git-destinations/:destinationId/test
-POST   /git-destinations/:destinationId/preview
-POST   /git-destinations/:destinationId/dry-run
-POST   /git-destinations/:destinationId/sync
-GET    /git-destinations/:destinationId/sync-status
-```
-
-The full request/response schema is available in Swagger at `/docs`.
-
-## Git projection
-
-A Git destination is a repository-level construct identified by
-`provider + repositoryOwnerOrGroup + repositoryName`. Tenants reference one by
-`gitDestinationId`; that link can be set when creating a tenant or later by
-updating the tenant. A destination can be deleted only while no tenant links to
-it. The tenant owns a `syncLocation` directory; each secret group owns a
-`syncLocation` relative to that tenant directory.
-
-```text
-<basePath>/<tenant.syncLocation>/tenant.yaml
-<basePath>/<tenant.syncLocation>/<secretGroup.syncLocation>.yaml
-```
-
-Defaults:
-
-```text
-clusters/prod/tenants/<tenantId>/tenant.yaml
-clusters/prod/tenants/<tenantId>/secret-groups/<secretGroupId>.yaml
-```
-
-`EncryptedTenant` documents include the wrapped KEK versions required for
-reverse rendering. `EncryptedSecretGroup` documents contain wrapped DEKs,
-nonces, ciphertext, and authentication tags only. Plaintext, DEKs, KEKs, and Git
-credentials are never written to Git.
-
-Git sync uses the PostgreSQL outbox. The worker coalesces superseded events,
-reads the latest database state, compares remote content before writing, retries
-transient provider errors with backoff, and projects deletions as tombstones by
-default.
-
-## Reverse rendering
-
-```http
-POST /api/v1/render/kubernetes-secret
-Authorization: Bearer <jwt with secret-group:read-plaintext>
-Content-Type: application/json
-
-{
-  "tenant": { "...": "EncryptedTenant from Git" },
-  "secretGroup": { "...": "EncryptedSecretGroup from Git" },
-  "name": "db-creds",
-  "namespace": "default",
-  "format": "json"
-}
-```
-
-The endpoint validates that the group belongs to the tenant, the tenant and
-group are active, the referenced KEK version is present, and the payload
-decrypts with `PLATFORM_ROOT_KEY_FILE`. It does not use the database.
-
-## Key rotation
-
-```text
-POST /tenants/:tenantId/keys/rotate
-GET  /tenants/:tenantId/keys
-POST /tenants/:tenantId/keys/:version/retire
-POST /tenants/:tenantId/rewrap
-GET  /tenants/:tenantId/rewrap/:jobId
-```
-
-Rotation creates and activates a new KEK version. Rewrap is asynchronous and
-rewraps DEKs without changing payload ciphertext or payload versions. Retained
-soft-deleted secret groups are rewrapped without changing their deletion state
-or republishing an active Git document. Retirement requires `{"confirm":true}`
-and is blocked while any secret group still references the version, including
-retained deleted rows, or while unfinished Git outbox events remain for secret
-groups. Rewrap job responses include `gitProjection` counts so database
-completion can be distinguished from successful Git delivery.
-
-## Commands
-
-| Command | Purpose |
-| --- | --- |
-| `pnpm build` | Compile production build |
-| `pnpm typecheck` | Type-check |
-| `pnpm lint` | ESLint |
-| `pnpm test` | Unit tests |
-| `pnpm test:integration` | Testcontainers integration tests |
-| `pnpm test:coverage` | Unit + integration tests, local coverage report, and badge update |
-| `pnpm coverage:badge` | Regenerate `docs/assets/coverage.svg` from `coverage/coverage-summary.json` |
-| `pnpm migration:run` | Run migrations |
-| `pnpm migration:revert` | Revert the last migration |
+| Command                   | Purpose                                                                                         |
+| ------------------------- | ----------------------------------------------------------------------------------------------- |
+| `pnpm build`              | Compile production build                                                                        |
+| `pnpm typecheck`          | Type-check                                                                                      |
+| `pnpm lint`               | ESLint                                                                                          |
+| `pnpm test`               | Unit tests                                                                                      |
+| `pnpm test:integration`   | Testcontainers integration tests                                                                |
+| `pnpm test:coverage`      | Unit + integration tests, local coverage report, and badge update                               |
+| `pnpm coverage:badge`     | Regenerate `docs/assets/coverage.svg` from `coverage/coverage-summary.json`                     |
+| `pnpm migration:run`      | Run migrations                                                                                  |
+| `pnpm migration:revert`   | Revert the last migration                                                                       |
 | `pnpm migration:generate` | Generate a date-named migration from entity changes against the target database via TypeORM CLI |
-| `pnpm load:smoke` | Read-only HTTP load smoke |
+| `pnpm load:smoke`         | Read-only HTTP load smoke                                                                       |
 
-## Security audit
+## Security
+
+### Security audit
 
 Audit date: 2026-12-19. Security audit result: **0 high, medium, or critical
 issues**.
 
-| Check | Result |
-| --- | --- |
-| `pnpm audit --prod` | 0 issues across 181 production dependencies |
+| Check                               | Result                                                             |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| `pnpm audit --prod`                 | 0 issues across 181 production dependencies                        |
 | `pnpm audit --audit-level moderate` | 0 issues across 697 total dependencies, including dev and optional |
-| `pnpm lint` | Pass |
-| `pnpm typecheck` | Pass |
-| `pnpm build` | Pass |
-| `pnpm test:coverage` | 86 tests passing, 72.2% line coverage |
+| `pnpm lint`                         | Pass                                                               |
+| `pnpm typecheck`                    | Pass                                                               |
+| `pnpm build`                        | Pass                                                               |
+| `pnpm test:coverage`                | 86 tests passing, 72.2% line coverage                              |
 
-We pinned `minimatch` to `11.0.13` to clear a dev-only low advisory. Re-run the
-audit after dependency updates.
+I pinned `minimatch` to `11.0.13` to clear a dev-only low advisory.
 
-## Security notes
+### Security notes
 
 - Keep `secrets/` out of Git and container images.
 - Use TLS at the ingress.
