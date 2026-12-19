@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Role, LogLevel } from '../../types/index.js';
+import type { Role, RuntimeProfile, LogLevel } from '../../types/index.js';
 import { ConfigService } from '@nestjs/config';
 
 @Injectable()
@@ -26,8 +26,16 @@ export class AppConfigService {
     return this.get('ROLE');
   }
 
+  get runtimeProfile(): RuntimeProfile {
+    return this.get('RUNTIME_PROFILE');
+  }
+
   get databaseUrl(): string {
-    return this.get('DATABASE_URL');
+    const value = this.config.get<string>('DATABASE_URL');
+    if (!value) {
+      throw new Error('DATABASE_URL is required for the full runtime profile');
+    }
+    return value;
   }
 
   get databaseSsl(): boolean {

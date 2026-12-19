@@ -65,6 +65,35 @@ describe('validateEnv', () => {
     ).toThrow(/DATABASE_DBNAME/);
   });
 
+  it('allows decrypt-only without database configuration', () => {
+    const env = validateEnv({
+      RUNTIME_PROFILE: 'decrypt-only',
+      PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
+      AUTH_JWT_SECRET_FILE: '/run/secrets/auth-jwt-secret',
+    });
+
+    expect(env.RUNTIME_PROFILE).toBe('decrypt-only');
+    expect(env.ROLE).toBe('api');
+    expect(env.DATABASE_URL).toBeUndefined();
+  });
+
+  it('rejects worker or all roles in decrypt-only mode', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        RUNTIME_PROFILE: 'decrypt-only',
+        ROLE: 'worker',
+      }),
+    ).toThrow(/ROLE=api/);
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        RUNTIME_PROFILE: 'decrypt-only',
+        ROLE: 'all',
+      }),
+    ).toThrow(/ROLE=api/);
+  });
+
   it('fails closed when required values are missing or invalid', () => {
     expect(() => validateEnv({})).toThrow(/PLATFORM_ROOT_KEY_FILE/);
     expect(() => validateEnv({ ...baseEnv, PLATFORM_ROOT_KEY_FILE: '' })).toThrow(

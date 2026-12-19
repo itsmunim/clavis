@@ -1,19 +1,12 @@
-import { Controller, Get, Inject, ServiceUnavailableException } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
 import { Public } from '../auth/decorators/public.decorator.js';
-import { AppConfigService } from '../common/config/app-config.service.js';
-import { KEY_ENCRYPTION_PROVIDER } from '../key-management/key-provider.constants.js';
-import type { KeyEncryptionProvider } from '../types/index.js';
+import type { RuntimeProfile } from '../types/index.js';
+import { HealthService } from './health.service.js';
 
 @Public()
 @Controller('health')
 export class HealthController {
-  constructor(
-    private readonly dataSource: DataSource,
-    private readonly config: AppConfigService,
-    @Inject(KEY_ENCRYPTION_PROVIDER)
-    private readonly keyProvider: KeyEncryptionProvider,
-  ) {}
+  constructor(private readonly health: HealthService) {}
 
   @Get('live')
   live(): { status: string } {
@@ -24,36 +17,11 @@ export class HealthController {
   async ready(): Promise<{
     status: string;
     role: string;
+    runtimeProfile: RuntimeProfile;
     checks: Record<string, string>;
   }> {
-    const checks: Record<string, string> = {};
-    let ok = true;
-
-    try {
-      await this.dataSource.query('SELECT 1');
-      checks.database = 'ok';
-    } catch {
-      checks.database = 'unavailable';
-      ok = false;
-    }
-
-    try {
-      const result = await this.keyProvider.healthCheck();
-      checks.keyProvider = result.ok ? 'ok' : 'unavailable';
-      if (!result.ok) {
-        ok = false;
-      }
-    } catch {
-      checks.keyProvider = 'unavailable';
-      ok = false;
-    }
-
-    const body = {
-      status: ok ? 'ready' : 'not_ready',
-      role: this.config.role,
-      checks,
-    };
-    if (!ok) {
+    const body = await this.health.ready();
+    if (body.status !== 'ready') {
       throw new ServiceUnavailableException(body);
     }
     return body;

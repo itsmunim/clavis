@@ -32,11 +32,15 @@ changing the API.
 - [Configuration](#configuration)
 - [Authentication](#authentication)
 - [API](#api)
+  - [Git projection](#git-projection)
+  - [Reverse rendering](#reverse-rendering)
+  - [Key rotation](#key-rotation)
 - [Architecture](#architecture)
 - [Deployment](#deployment)
 - [Development](#development)
-- [Security audit](#security-audit)
-- [Security notes](#security-notes)
+- [Security](#security)
+  - [Security audit](#security-audit)
+  - [Security notes](#security-notes)
 
 ## Overview
 
@@ -209,9 +213,24 @@ Required database configuration is either:
 
 Common optional settings:
 
+| Variable                 | Default  | Purpose                                                 |
+| ------------------------ | -------- | ------------------------------------------------------- |
+| `DATABASE_URL`           | unset    | PostgreSQL connection URL; alternative to discrete vars |
+| `DATABASE_HOST`          | unset    | PostgreSQL host when not using `DATABASE_URL`           |
+| `DATABASE_PORT`          | `5432`   | PostgreSQL port                                         |
+| `DATABASE_USERNAME`      | unset    | PostgreSQL user                                         |
+| `DATABASE_PASSWORD`      | unset    | PostgreSQL password                                     |
+| `DATABASE_DBNAME`        | unset    | PostgreSQL database                                     |
+| `DATABASE_SSL`           | `false`  | Enable PostgreSQL TLS                                   |
+| `PLATFORM_ROOT_KEY_FILE` | required | 32-byte platform root key, base64/hex/raw               |
+| `AUTH_JWT_SECRET_FILE`   | required | HS256 signing secret                                    |
+
+Common optional settings:
+
 | Variable                             | Default | Purpose                                                          |
 | ------------------------------------ | ------- | ---------------------------------------------------------------- |
 | `ROLE`                               | `all`   | `all`, `api`, or `worker`                                        |
+| `RUNTIME_PROFILE`                    | `full`  | `full`, or `decrypt-only` for a DB-less reverse renderer          |
 | `PORT`                               | `3000`  | HTTP port                                                        |
 | `DATABASE_POOL_MAX`                  | `20`    | PostgreSQL pool size per process                                 |
 | `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` | unset   | 32-byte key for Git credentials; required to create destinations |
@@ -221,6 +240,24 @@ Common optional settings:
 
 The root key and Git credential key must never be committed or baked into
 images.
+
+### Decrypt-only profile
+
+Set `RUNTIME_PROFILE=decrypt-only` to run a DB-less reverse-render sidecar. It
+exposes only reverse rendering, health, metrics, and Swagger. PostgreSQL
+configuration is ignored, no database connection is opened, and DB-backed routes
+are unavailable.
+
+```sh
+RUNTIME_PROFILE=decrypt-only \
+ROLE=api \
+PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key" \
+AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret" \
+pnpm start:dev
+```
+
+This mode is useful for GitOps consumers that only need to turn committed
+`EncryptedTenant` and `EncryptedSecretGroup` documents into Kubernetes Secrets.
 
 ## Authentication
 
@@ -352,7 +389,9 @@ Content-Type: application/json
 
 The endpoint validates that the group belongs to the tenant, the tenant and
 group are active, the referenced KEK version is present, and the payload
-decrypts with `PLATFORM_ROOT_KEY_FILE`. It does not use the database.
+decrypts with `PLATFORM_ROOT_KEY_FILE`. It does not use the database. For a
+DB-less sidecar that serves only this endpoint, use
+`RUNTIME_PROFILE=decrypt-only`.
 
 ### Key rotation
 

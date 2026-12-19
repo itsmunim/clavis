@@ -5,12 +5,15 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger } from 'nestjs-pino';
 import { SwaggerModule } from '@nestjs/swagger';
-import { AppModule } from './app.module.js';
 import { AppConfigService } from './common/config/app-config.service.js';
 import { buildOpenApiDocument } from './openapi/openapi.document.js';
+import { createAppModule } from './app.module.js';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
+  const runtimeProfile = process.env.RUNTIME_PROFILE === 'decrypt-only' ? 'decrypt-only' : 'full';
+  const app = await NestFactory.create<NestExpressApplication>(createAppModule(runtimeProfile), {
+    bufferLogs: true,
+  });
   app.useBodyParser('json', { limit: '2mb' });
   app.useLogger(app.get(Logger));
   app.enableShutdownHooks();

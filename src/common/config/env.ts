@@ -48,6 +48,7 @@ export const envSchema = z
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: intFromEnv(3000, 1, 65535),
     ROLE: z.enum(['all', 'api', 'worker']).default('all'),
+    RUNTIME_PROFILE: z.enum(['full', 'decrypt-only']).default('full'),
 
     DATABASE_URL: optionalNonEmptyString,
     DATABASE_HOST: optionalNonEmptyString,
@@ -80,6 +81,17 @@ export const envSchema = z
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   })
   .superRefine((env, ctx) => {
+    if (env.RUNTIME_PROFILE === 'decrypt-only') {
+      if (env.ROLE !== 'api') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ROLE'],
+          message: 'RUNTIME_PROFILE=decrypt-only requires ROLE=api',
+        });
+      }
+      return;
+    }
+
     if (
       !env.DATABASE_URL &&
       (!env.DATABASE_HOST || !env.DATABASE_USERNAME || !env.DATABASE_DBNAME)
@@ -105,11 +117,17 @@ export const envSchema = z
   })
   .transform((env) => ({
     ...env,
-    DATABASE_URL: buildPostgresUrl(env),
+    DATABASE_URL:
+      env.RUNTIME_PROFILE === 'decrypt-only' ? env.DATABASE_URL : buildPostgresUrl(env),
   }));
 
 export function validateEnv(raw: Record<string, unknown>): Env {
-  const parsed = envSchema.safeParse(raw);
+  const runtimeProfile = raw.RUNTIME_PROFILE === 'decrypt-only' ? 'decrypt-only' : 'full';
+  const prepared = {
+    ...raw,
+    ROLE: raw.ROLE ?? (runtimeProfile === 'decrypt-only' ? 'api' : 'all'),
+  };
+  const parsed = envSchema.safeParse(prepared);
   if (!parsed.success) {
     const issues = parsed.error.issues.map(
       (issue) => `${issue.path.join('.') || 'env'}: ${issue.message}`,

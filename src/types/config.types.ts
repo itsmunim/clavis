@@ -1,5 +1,7 @@
 export type Role = 'all' | 'api' | 'worker';
 
+export type RuntimeProfile = 'full' | 'decrypt-only';
+
 export type LogLevel = 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
 
 export type DatabaseUrlEnv = {
@@ -15,7 +17,8 @@ export interface Env {
   NODE_ENV: 'development' | 'test' | 'production';
   PORT: number;
   ROLE: Role;
-  DATABASE_URL: string;
+  RUNTIME_PROFILE: RuntimeProfile;
+  DATABASE_URL?: string;
   DATABASE_HOST?: string;
   DATABASE_PORT: number;
   DATABASE_USERNAME?: string;

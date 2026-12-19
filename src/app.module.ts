@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import type { RuntimeProfile } from './types/index.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AppConfigModule } from './common/config/app-config.module.js';
 import { AppLoggerModule } from './common/logging/app-logger.module.js';
@@ -20,7 +21,7 @@ import { TenantsModule } from './tenants/tenants.module.js';
     DatabaseModule,
     CryptoModule,
     AuthModule,
-    HealthModule,
+    HealthModule.forRoot('full'),
     MetricsModule,
     TenantsModule,
     SecretGroupsModule,
@@ -31,3 +32,19 @@ import { TenantsModule } from './tenants/tenants.module.js';
   ],
 })
 export class AppModule {}
+
+@Module({
+  imports: [
+    AppConfigModule,
+    AppLoggerModule,
+    AuthModule,
+    HealthModule.forRoot('decrypt-only'),
+    MetricsModule,
+    RenderModule,
+  ],
+})
+export class DecryptOnlyAppModule {}
+
+export function createAppModule(profile: RuntimeProfile) {
+  return profile === 'decrypt-only' ? DecryptOnlyAppModule : AppModule;
+}

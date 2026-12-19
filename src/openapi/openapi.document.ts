@@ -375,7 +375,18 @@ export function buildOpenApiDocument(): OpenAPIObject {
           tags: ['Operations'],
           summary: 'Readiness probe',
           security: [],
-          responses: { '200': { description: 'Ready' }, '503': { description: 'Not ready' } },
+          responses: {
+            '200': jsonResponse('Ready', {
+              type: 'object',
+              properties: {
+                status: { type: 'string' },
+                role: { type: 'string' },
+                runtimeProfile: { type: 'string', enum: ['full', 'decrypt-only'] },
+                checks: { type: 'object', additionalProperties: { type: 'string' } },
+              },
+            }),
+            '503': { description: 'Not ready' },
+          },
         },
       },
       '/metrics': {
