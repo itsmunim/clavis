@@ -1,4 +1,4 @@
-import { IsIn, IsObject, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsObject, IsOptional, IsString, IsUUID } from 'class-validator';
 
 export class UpdateTenantDto {
   @IsOptional()
@@ -12,6 +12,10 @@ export class UpdateTenantDto {
   @IsOptional()
   @IsString()
   syncLocation?: string;
+
+  @IsOptional()
+  @IsUUID()
+  gitDestinationId?: string | null;
 
   @IsOptional()
   @IsIn(['ACTIVE', 'SUSPENDED'])

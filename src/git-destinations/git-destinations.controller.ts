@@ -19,7 +19,7 @@ import { PreviewGitDestinationDto } from './dto/preview-git-destination.dto.js';
 import { UpdateGitDestinationDto } from './dto/update-git-destination.dto.js';
 import { GitDestinationsService } from './git-destinations.service.js';
 
-@Controller('tenants/:tenantId/git-destinations')
+@Controller('git-destinations')
 export class GitDestinationsController {
   constructor(private readonly service: GitDestinationsService) {}
 
@@ -27,112 +27,99 @@ export class GitDestinationsController {
   @HttpCode(HttpStatus.CREATED)
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
   create(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Body() dto: CreateGitDestinationDto,
     @CurrentPrincipal() principal: AuthPrincipal,
     @RequestId() requestId: string | null,
   ): Promise<GitDestinationResponse> {
-    return this.service.create(tenantId, dto, principal, requestId);
+    return this.service.create(dto, principal, requestId);
   }
 
   @Get()
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
-  list(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
-    @CurrentPrincipal() principal: AuthPrincipal,
-  ): Promise<GitDestinationResponse[]> {
-    return this.service.list(tenantId, principal);
+  list(): Promise<GitDestinationResponse[]> {
+    return this.service.list();
   }
 
   @Get(':destinationId')
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
   get(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('destinationId', ParseUUIDPipe) destinationId: string,
-    @CurrentPrincipal() principal: AuthPrincipal,
   ): Promise<GitDestinationResponse> {
-    return this.service.get(tenantId, destinationId, principal);
+    return this.service.get(destinationId);
   }
 
   @Patch(':destinationId')
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
   update(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('destinationId', ParseUUIDPipe) destinationId: string,
     @Body() dto: UpdateGitDestinationDto,
     @CurrentPrincipal() principal: AuthPrincipal,
     @RequestId() requestId: string | null,
   ): Promise<GitDestinationResponse> {
-    return this.service.update(tenantId, destinationId, dto, principal, requestId);
+    return this.service.update(destinationId, dto, principal, requestId);
   }
 
   @Delete(':destinationId')
   @HttpCode(HttpStatus.NO_CONTENT)
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
   async remove(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('destinationId', ParseUUIDPipe) destinationId: string,
     @CurrentPrincipal() principal: AuthPrincipal,
     @RequestId() requestId: string | null,
   ): Promise<void> {
-    await this.service.remove(tenantId, destinationId, principal, requestId);
+    await this.service.remove(destinationId, principal, requestId);
   }
 
   @Post(':destinationId/test')
   @HttpCode(HttpStatus.OK)
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
   testConnection(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('destinationId', ParseUUIDPipe) destinationId: string,
     @CurrentPrincipal() principal: AuthPrincipal,
     @RequestId() requestId: string | null,
   ): Promise<{ ok: boolean; message: string; defaultBranch: string | null }> {
-    return this.service.testConnection(tenantId, destinationId, principal, requestId);
+    return this.service.testConnection(destinationId, principal, requestId);
   }
 
   @Post(':destinationId/preview')
   @HttpCode(HttpStatus.OK)
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
   preview(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('destinationId', ParseUUIDPipe) destinationId: string,
     @Body() dto: PreviewGitDestinationDto,
     @CurrentPrincipal() principal: AuthPrincipal,
   ): Promise<{ path: string; format: 'json' | 'yaml'; content: string }> {
-    return this.service.preview(tenantId, destinationId, dto, principal);
+    return this.service.preview(destinationId, dto, principal);
   }
 
   @Post(':destinationId/dry-run')
   @HttpCode(HttpStatus.OK)
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
   dryRun(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('destinationId', ParseUUIDPipe) destinationId: string,
     @Body() dto: PreviewGitDestinationDto,
     @CurrentPrincipal() principal: AuthPrincipal,
   ): Promise<{ path: string; format: 'json' | 'yaml'; content: string }> {
-    return this.service.preview(tenantId, destinationId, dto, principal);
+    return this.service.preview(destinationId, dto, principal);
   }
 
   @Post(':destinationId/sync')
   @HttpCode(HttpStatus.ACCEPTED)
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
   requestSync(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('destinationId', ParseUUIDPipe) destinationId: string,
     @CurrentPrincipal() principal: AuthPrincipal,
     @RequestId() requestId: string | null,
   ): Promise<{ status: 'QUEUED'; destinationId: string; queued: number }> {
-    return this.service.requestSync(tenantId, destinationId, principal, requestId);
+    return this.service.requestSync(destinationId, principal, requestId);
   }
 
   @Get(':destinationId/sync-status')
   @RequireScopes(SCOPES.GIT_DESTINATION_MANAGE)
   syncStatus(
-    @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('destinationId', ParseUUIDPipe) destinationId: string,
     @CurrentPrincipal() principal: AuthPrincipal,
   ): ReturnType<GitDestinationsService['syncStatus']> {
-    return this.service.syncStatus(tenantId, destinationId, principal);
+    return this.service.syncStatus(destinationId, principal);
   }
 }

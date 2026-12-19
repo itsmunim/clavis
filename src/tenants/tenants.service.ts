@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { AuditService } from '../audit/audit.service.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
 import {
+  isForeignKeyViolation,
   isUniqueViolation,
 } from '../common/database/pg-errors.js';
 import {
@@ -29,6 +30,7 @@ import { hashRequest } from '../idempotency/request-hash.js';
 import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { KEY_ENCRYPTION_PROVIDER } from '../key-management/key-provider.constants.js';
 import { OutboxService } from '../outbox/outbox.service.js';
+import { GitDestinationsService } from '../git-destinations/git-destinations.service.js';
 import { TenantKeyVersionRepository } from '../key-management/tenant-key-version.repository.js';
 import { UpdateTenantDto } from './dto/update-tenant.dto.js';
 import { TenantEntity } from './entities/tenant.entity.js';
@@ -44,6 +46,7 @@ export class TenantsService {
     private readonly idempotency: IdempotencyService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly gitDestinations: GitDestinationsService,
     @Inject(KEY_ENCRYPTION_PROVIDER)
     private readonly keyProvider: KeyEncryptionProvider,
   ) {}
@@ -51,6 +54,7 @@ export class TenantsService {
   async create(input: CreateTenantInput): Promise<TenantResponse> {
     const name = validateTenantName(input.dto.name);
     const metadata = validateMetadata(input.dto.metadata ?? {});
+    const gitDestinationId = input.dto.gitDestinationId ?? null;
     const tenantId = randomUUID();
     const requestedSyncLocation = input.dto.syncLocation ?? DEFAULT_TENANT_SYNC_LOCATION;
     const syncLocation = assertValidTenantSyncLocationForContext(requestedSyncLocation, {
@@ -63,12 +67,20 @@ export class TenantsService {
       return await this.idempotency.execute<TenantResponse>({
         scope: 'tenant:create',
         key: input.idempotencyKey,
-        requestHash: hashRequest({ name, metadata, syncRequested: input.dto.syncLocation ?? null }),
+        requestHash: hashRequest({
+          name,
+          metadata,
+          syncRequested: input.dto.syncLocation ?? null,
+          gitDestinationId,
+        }),
         responseStatus: HttpStatus.CREATED,
         handler: async (manager) => {
           const existing = await this.tenants.findByName(name, manager);
           if (existing) {
             throw new ConflictException('Tenant name already exists');
+          }
+          if (gitDestinationId) {
+            await this.gitDestinations.requireDestination(gitDestinationId, manager);
           }
 
           const now = new Date();
@@ -78,6 +90,7 @@ export class TenantsService {
             status: 'ACTIVE',
             activeKekVersion: 1,
             syncLocation,
+            gitDestinationId,
             metadata,
             createdAt: now,
             updatedAt: now,
@@ -131,6 +144,9 @@ export class TenantsService {
       if (isUniqueViolation(error)) {
         throw new ConflictException('Tenant name already exists');
       }
+      if (isForeignKeyViolation(error)) {
+        throw new ConflictException('Git destination no longer exists');
+      }
       throw error;
     }
   }
@@ -173,6 +189,11 @@ export class TenantsService {
             tenant: { id: tenantId, name, metadata },
           });
           const status = dto.status ?? tenant.status;
+          const gitDestinationId =
+            dto.gitDestinationId !== undefined ? dto.gitDestinationId : tenant.gitDestinationId;
+          if (dto.gitDestinationId) {
+            await this.gitDestinations.requireDestination(dto.gitDestinationId, manager);
+          }
 
           if (name !== tenant.name) {
             const conflicting = await this.tenants.findByName(name, manager);
@@ -182,12 +203,13 @@ export class TenantsService {
           }
 
           const changedFields = (
-            ['name', 'metadata', 'syncLocation', 'status'] as const
+            ['name', 'metadata', 'syncLocation', 'gitDestinationId', 'status'] as const
           ).filter((field) => {
             const next = {
               name,
               metadata,
               syncLocation,
+              gitDestinationId,
               status,
             }[field];
             const current = tenant[field];
@@ -200,7 +222,7 @@ export class TenantsService {
           const now = new Date();
           await this.tenants.update(
             tenantId,
-            { name, metadata, syncLocation, status, updatedAt: now },
+            { name, metadata, syncLocation, gitDestinationId, status, updatedAt: now },
             manager,
           );
 
@@ -212,6 +234,18 @@ export class TenantsService {
               eventType: 'TENANT_UPDATED',
               payload: { tenantId, change: 'updated', changedFields },
             });
+          }
+
+          if (
+            gitDestinationId &&
+            gitDestinationId !== tenant.gitDestinationId
+          ) {
+            await this.gitDestinations.enqueueSyncForTenant(
+              manager,
+              tenantId,
+              gitDestinationId,
+              'tenant_destination_updated',
+            );
           }
 
           await this.audit.record(
@@ -238,6 +272,9 @@ export class TenantsService {
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new ConflictException('Tenant name already exists');
+      }
+      if (isForeignKeyViolation(error)) {
+        throw new ConflictException('Git destination no longer exists');
       }
       throw error;
     }

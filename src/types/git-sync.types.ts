@@ -6,7 +6,6 @@ import type {
 } from './git-destinations.types.js';
 
 export interface GitDestinationRuntimeConfig {
-  tenantId: string;
   destinationId: string;
   provider: GitProviderName;
   ownerOrGroup: string;

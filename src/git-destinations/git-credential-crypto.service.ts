@@ -8,7 +8,7 @@ const KEY_BYTES = 32;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const CIPHER = 'aes-256-gcm';
-const FORMAT_VERSION = 1;
+const CREDENTIAL_AAD_VERSION = 2;
 
 function loadKeyFile(filePath: string): Buffer {
   let raw: Buffer;
@@ -39,12 +39,11 @@ function loadKeyFile(filePath: string): Buffer {
 }
 
 function buildAad(
-  tenantId: string,
   destinationId: string,
   provider: GitProviderName,
 ): Buffer {
   return Buffer.from(
-    JSON.stringify(['clavis', 'git-credential', FORMAT_VERSION, tenantId, destinationId, provider]),
+    JSON.stringify(['clavis', 'git-credential', CREDENTIAL_AAD_VERSION, destinationId, provider]),
     'utf8',
   );
 }
@@ -56,14 +55,13 @@ export class GitCredentialCryptoService {
   constructor(private readonly config: AppConfigService) {}
 
   encrypt(input: {
-    tenantId: string;
     destinationId: string;
     provider: GitProviderName;
     credential: string;
   }): EncryptedGitCredential {
     const nonce = randomBytes(NONCE_BYTES);
     const cipher = createCipheriv(CIPHER, this.getKey(), nonce, { authTagLength: TAG_BYTES });
-    cipher.setAAD(buildAad(input.tenantId, input.destinationId, input.provider));
+    cipher.setAAD(buildAad(input.destinationId, input.provider));
     const ciphertext = Buffer.concat([
       cipher.update(Buffer.from(input.credential, 'utf8')),
       cipher.final(),
@@ -72,7 +70,6 @@ export class GitCredentialCryptoService {
   }
 
   decrypt(input: {
-    tenantId: string;
     destinationId: string;
     provider: GitProviderName;
     ciphertext: Buffer;
@@ -83,7 +80,7 @@ export class GitCredentialCryptoService {
       const decipher = createDecipheriv(CIPHER, this.getKey(), input.nonce, {
         authTagLength: TAG_BYTES,
       });
-      decipher.setAAD(buildAad(input.tenantId, input.destinationId, input.provider));
+      decipher.setAAD(buildAad(input.destinationId, input.provider));
       decipher.setAuthTag(input.authTag);
       const plaintext = Buffer.concat([decipher.update(input.ciphertext), decipher.final()]);
       return plaintext.toString('utf8');

@@ -4,7 +4,6 @@ import { GitDestinationEntity } from './entities/git-destination.entity.js';
 export function toGitDestinationResponse(entity: GitDestinationEntity): GitDestinationResponse {
   return {
     id: entity.id,
-    tenantId: entity.tenantId,
     provider: entity.provider,
     displayName: entity.displayName,
     repositoryOwnerOrGroup: entity.repositoryOwnerOrGroup,

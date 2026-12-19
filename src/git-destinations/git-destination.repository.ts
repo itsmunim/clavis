@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource, EntityManager, In, QueryDeepPartialEntity } from 'typeorm';
+import { DataSource, EntityManager, QueryDeepPartialEntity } from 'typeorm';
 import { GitDestinationEntity } from './entities/git-destination.entity.js';
+import { TenantEntity } from '../tenants/entities/tenant.entity.js';
 
 @Injectable()
 export class GitDestinationRepository {
@@ -10,16 +11,18 @@ export class GitDestinationRepository {
     return (manager ?? this.dataSource.manager).getRepository(GitDestinationEntity);
   }
 
-  findById(id: string): Promise<GitDestinationEntity | null> {
-    return this.repo().findOne({ where: { id } });
+  findById(id: string, manager?: EntityManager): Promise<GitDestinationEntity | null> {
+    return this.repo(manager).findOne({ where: { id } });
   }
 
-  findByIdForTenant(id: string, tenantId: string): Promise<GitDestinationEntity | null> {
-    return this.repo().findOne({ where: { id, tenantId } });
+  list(): Promise<GitDestinationEntity[]> {
+    return this.repo().find({ order: { createdAt: 'ASC' } });
   }
 
-  listForTenant(tenantId: string): Promise<GitDestinationEntity[]> {
-    return this.repo().find({ where: { tenantId }, order: { createdAt: 'ASC' } });
+  listTenantsForDestination(destinationId: string): Promise<TenantEntity[]> {
+    return this.dataSource
+      .getRepository(TenantEntity)
+      .find({ where: { gitDestinationId: destinationId }, order: { createdAt: 'ASC' } });
   }
 
   insert(entity: GitDestinationEntity, manager?: EntityManager): Promise<void> {
@@ -43,10 +46,16 @@ export class GitDestinationRepository {
     await this.repo(manager).delete({ id });
   }
 
-  findActiveForTenant(tenantId: string): Promise<GitDestinationEntity[]> {
-    return this.repo().find({
-      where: { tenantId, status:  In(['ACTIVE', 'ERROR']) },
-      order: { createdAt: 'ASC' },
-    });
+  async findActiveForTenant(tenantId: string): Promise<GitDestinationEntity[]> {
+    return this.dataSource
+      .getRepository(GitDestinationEntity)
+      .createQueryBuilder('destination')
+      .innerJoin(TenantEntity, 'tenant', 'tenant.git_destination_id = destination.id')
+      .where('tenant.id = :tenantId AND destination.status IN (:...statuses)', {
+        tenantId,
+        statuses: ['ACTIVE', 'ERROR'],
+      })
+      .orderBy('destination.createdAt', 'ASC')
+      .getMany();
   }
 }

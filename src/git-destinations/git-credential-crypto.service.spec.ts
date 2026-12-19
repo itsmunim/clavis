@@ -23,10 +23,9 @@ function makeService(): GitCredentialCryptoService {
 }
 
 describe('GitCredentialCryptoService', () => {
-  it('round-trips credentials bound to tenant, destination and provider', () => {
+  it('round-trips credentials bound to destination and provider', () => {
     const service = makeService();
     const encrypted = service.encrypt({
-      tenantId: 't1',
       destinationId: 'd1',
       provider: 'GITHUB',
       credential: 'ghp_secret',
@@ -34,7 +33,6 @@ describe('GitCredentialCryptoService', () => {
     expect(encrypted.ciphertext.toString('utf8')).not.toContain('ghp_secret');
     expect(
       service.decrypt({
-        tenantId: 't1',
         destinationId: 'd1',
         provider: 'GITHUB',
         ...encrypted,
@@ -43,15 +41,13 @@ describe('GitCredentialCryptoService', () => {
 
     expect(() =>
       service.decrypt({
-        tenantId: 't2',
-        destinationId: 'd1',
+        destinationId: 'd2',
         provider: 'GITHUB',
         ...encrypted,
       }),
     ).toThrow();
     expect(() =>
       service.decrypt({
-        tenantId: 't1',
         destinationId: 'd1',
         provider: 'GITLAB',
         ...encrypted,
@@ -63,7 +59,6 @@ describe('GitCredentialCryptoService', () => {
     const missing = new GitCredentialCryptoService({} as AppConfigService);
     expect(() =>
       missing.encrypt({
-        tenantId: 't1',
         destinationId: 'd1',
         provider: 'GITHUB',
         credential: 'x',
@@ -79,7 +74,6 @@ describe('GitCredentialCryptoService', () => {
     } as AppConfigService);
     expect(() =>
       bad.encrypt({
-        tenantId: 't1',
         destinationId: 'd1',
         provider: 'GITHUB',
         credential: 'x',

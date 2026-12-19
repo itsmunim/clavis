@@ -1,8 +1,18 @@
-import { Check, Column, Entity, PrimaryGeneratedColumn, Unique } from 'typeorm';
+import {
+  Check,
+  Column,
+  Entity,
+  ForeignKey,
+  Index,
+  PrimaryGeneratedColumn,
+  Unique,
+} from 'typeorm';
 import type { TenantStatus } from '../../types/index.js';
+import { GitDestinationEntity } from '../../git-destinations/entities/git-destination.entity.js';
 
 @Entity({ name: 'tenants' })
 @Unique('tenants_name_key', ['name'])
+@Index('tenants_git_destination_idx', ['gitDestinationId'])
 @Check(
   'tenants_status_check',
   "status IN ('ACTIVE', 'SUSPENDED', 'DELETING', 'DELETED')",
@@ -11,6 +21,13 @@ import type { TenantStatus } from '../../types/index.js';
 export class TenantEntity {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
+
+  @ForeignKey(() => GitDestinationEntity, 'id', {
+    name: 'tenants_git_destination_id_fkey',
+    onDelete: 'RESTRICT',
+  })
+  @Column({ type: 'uuid', name: 'git_destination_id', nullable: true })
+  gitDestinationId!: string | null;
 
   @Column({ type: 'text' })
   name!: string;

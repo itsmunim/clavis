@@ -8,6 +8,7 @@ export function toTenantResponse(tenant: TenantEntity): TenantResponse {
     status: tenant.status,
     activeKekVersion: tenant.activeKekVersion,
     syncLocation: tenant.syncLocation,
+    gitDestinationId: tenant.gitDestinationId,
     metadata: tenant.metadata,
     createdAt: tenant.createdAt.toISOString(),
     updatedAt: tenant.updatedAt.toISOString(),

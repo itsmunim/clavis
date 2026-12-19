@@ -2,9 +2,9 @@ import {
   Check,
   Column,
   Entity,
-  ForeignKey,
   Index,
   PrimaryGeneratedColumn,
+  Unique,
 } from 'typeorm';
 import type {
   GitDeletionPolicy,
@@ -13,10 +13,13 @@ import type {
   GitProviderName,
   GitSyncMode,
 } from '../../types/index.js';
-import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
 
 @Entity({ name: 'git_destinations' })
-@Index('git_destinations_tenant_idx', ['tenantId', 'createdAt'])
+@Unique(
+  'git_destinations_repository_unique',
+  ['provider', 'repositoryOwnerOrGroup', 'repositoryName'],
+)
+@Index('git_destinations_created_idx', ['createdAt'])
 @Check('git_destinations_provider_check', "provider IN ('GITHUB', 'GITLAB')")
 @Check(
   'git_destinations_file_extension_check',
@@ -37,13 +40,6 @@ import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
 export class GitDestinationEntity {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
-
-  @ForeignKey(() => TenantEntity, 'id', {
-    name: 'git_destinations_tenant_id_fkey',
-    onDelete: 'RESTRICT',
-  })
-  @Column({ type: 'uuid', name: 'tenant_id' })
-  tenantId!: string;
 
   @Column({ type: 'text' })
   provider!: GitProviderName;

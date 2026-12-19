@@ -244,14 +244,15 @@ describe('Key rotation and Git sync (integration)', () => {
     }
   });
 
-  async function createTenantFixture(suffix: string) {
+  async function createTenantFixture(suffix: string, linkedDestinationId: string) {
     const tenant = await api()
       .post('/api/v1/tenants')
       .set('Authorization', `Bearer ${token}`)
       .set('Idempotency-Key', `phase34-${suffix}-tenant`)
-      .send({ name: suffix })
+      .send({ name: suffix, gitDestinationId: linkedDestinationId })
       .expect(201);
     const tenantId = tenant.body.id as string;
+    expect(tenant.body.gitDestinationId).toBe(linkedDestinationId);
 
     const group = await api()
       .post(`/api/v1/tenants/${tenantId}/secret-groups`)
@@ -263,22 +264,7 @@ describe('Key rotation and Git sync (integration)', () => {
       .expect(201);
     const groupId = group.body.id as string;
 
-    const destination = await api()
-      .post(`/api/v1/tenants/${tenantId}/git-destinations`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({
-        provider: 'GITHUB',
-        displayName: `${suffix} destination`,
-        repositoryOwnerOrGroup: 'acme',
-        repositoryName: 'config',
-        apiBaseUrl: fakeGitHub.url,
-        branch: 'main',
-        basePath: `clusters/${suffix}`,
-        fileExtension: 'yaml',
-        accessToken: fakeGitHub.token,
-      })
-      .expect(201);
-    return { tenantId, groupId, destinationId: destination.body.id as string };
+    return { tenantId, groupId, destinationId: linkedDestinationId };
   }
 
   function createSecondGitWorker(): GitSyncWorkerService {
@@ -420,7 +406,7 @@ describe('Key rotation and Git sync (integration)', () => {
 
   it('manages Git destinations without exposing credentials', async () => {
     const created = await api()
-      .post(`/api/v1/tenants/${tenantId}/git-destinations`)
+      .post('/api/v1/git-destinations')
       .set('Authorization', `Bearer ${token}`)
       .send({
         provider: 'GITHUB',
@@ -436,7 +422,6 @@ describe('Key rotation and Git sync (integration)', () => {
       .expect(201);
     destinationId = created.body.id;
     expect(created.body).toMatchObject({
-      tenantId,
       provider: 'GITHUB',
       branch: 'main',
       basePath: 'clusters/prod',
@@ -446,25 +431,47 @@ describe('Key rotation and Git sync (integration)', () => {
       status: 'ACTIVE',
       credentialConfigured: true,
     });
+    expect(created.body).not.toHaveProperty('tenantId');
     expect(JSON.stringify(created.body)).not.toContain(fakeGitHub.token);
     expect(created.body).not.toHaveProperty('credentialCiphertext');
 
+    const duplicate = await api()
+      .post('/api/v1/git-destinations')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        provider: 'GITHUB',
+        displayName: 'duplicate config repo',
+        repositoryOwnerOrGroup: 'acme',
+        repositoryName: 'config',
+        apiBaseUrl: fakeGitHub.url,
+        accessToken: fakeGitHub.token,
+      })
+      .expect(409);
+    expect(duplicate.body.message).toContain('already exists');
+
     const listed = await api()
-      .get(`/api/v1/tenants/${tenantId}/git-destinations`)
+      .get('/api/v1/git-destinations')
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(listed.body).toHaveLength(1);
 
+    const linked = await api()
+      .patch(`/api/v1/tenants/${tenantId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ gitDestinationId: destinationId })
+      .expect(200);
+    expect(linked.body.gitDestinationId).toBe(destinationId);
+
     const tested = await api()
-      .post(`/api/v1/tenants/${tenantId}/git-destinations/${destinationId}/test`)
+      .post(`/api/v1/git-destinations/${destinationId}/test`)
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(tested.body).toMatchObject({ ok: true, defaultBranch: 'main' });
 
     const preview = await api()
-      .post(`/api/v1/tenants/${tenantId}/git-destinations/${destinationId}/preview`)
+      .post(`/api/v1/git-destinations/${destinationId}/preview`)
       .set('Authorization', `Bearer ${token}`)
-      .send({ secretGroupId })
+      .send({ tenantId, secretGroupId })
       .expect(200);
     expect(preview.body.path).toBe(
       `clusters/prod/tenants/${tenantId}/secret-groups/${secretGroupId}.yaml`,
@@ -476,7 +483,7 @@ describe('Key rotation and Git sync (integration)', () => {
 
   it('syncs encrypted documents through the outbox worker and tombstones deletions', async () => {
     const queued = await api()
-      .post(`/api/v1/tenants/${tenantId}/git-destinations/${destinationId}/sync`)
+      .post(`/api/v1/git-destinations/${destinationId}/sync`)
       .set('Authorization', `Bearer ${token}`)
       .expect(202);
     expect(queued.body).toEqual({ status: 'QUEUED', destinationId, queued: 2 });
@@ -501,7 +508,7 @@ describe('Key rotation and Git sync (integration)', () => {
     expect(fakeGitHub.commits).toHaveLength(commitsAfterFirstSync);
 
     const status = await api()
-      .get(`/api/v1/tenants/${tenantId}/git-destinations/${destinationId}/sync-status`)
+      .get(`/api/v1/git-destinations/${destinationId}/sync-status`)
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(status.body).toMatchObject({ destinationId, status: 'ACTIVE', lastErrorCode: null });
@@ -558,12 +565,12 @@ describe('Key rotation and Git sync (integration)', () => {
   });
 
   it('keeps a tombstone when two Git workers race an update and deletion', async () => {
-    const fixture = await createTenantFixture('issue1-delete');
+    const fixture = await createTenantFixture('issue1-delete', destinationId);
     const gitWorker = app.get(GitSyncWorkerService);
     const secondWorker = createSecondGitWorker();
     await drainGitWorker(gitWorker);
 
-    const groupPath = `clusters/issue1-delete/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    const groupPath = `clusters/prod/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
     await api()
       .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
       .set('Authorization', `Bearer ${token}`)
@@ -606,12 +613,12 @@ describe('Key rotation and Git sync (integration)', () => {
   });
 
   it('keeps the newest content when two Git workers race successive updates', async () => {
-    const fixture = await createTenantFixture('issue1-update');
+    const fixture = await createTenantFixture('issue1-update', destinationId);
     const gitWorker = app.get(GitSyncWorkerService);
     const secondWorker = createSecondGitWorker();
     await drainGitWorker(gitWorker);
 
-    const groupPath = `clusters/issue1-update/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    const groupPath = `clusters/prod/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
     await api()
       .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
       .set('Authorization', `Bearer ${token}`)
@@ -647,13 +654,13 @@ describe('Key rotation and Git sync (integration)', () => {
   });
 
   it('blocks key retirement while a group Git projection is pending', async () => {
-    const fixture = await createTenantFixture('issue2');
+    const fixture = await createTenantFixture('issue2', destinationId);
     const gitWorker = app.get(GitSyncWorkerService);
     const rotationWorker = app.get(RotationWorkerService);
     await drainGitWorker(gitWorker);
 
-    const tenantPath = `clusters/issue2/tenants/${fixture.tenantId}/tenant.yaml`;
-    const groupPath = `clusters/issue2/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    const tenantPath = `clusters/prod/tenants/${fixture.tenantId}/tenant.yaml`;
+    const groupPath = `clusters/prod/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
 
     fakeGitHub.failPutPaths.add(groupPath);
     try {
@@ -765,12 +772,12 @@ describe('Key rotation and Git sync (integration)', () => {
   });
 
   it('rewraps retained deleted groups without republishing active documents', async () => {
-    const fixture = await createTenantFixture('issue3');
+    const fixture = await createTenantFixture('issue3', destinationId);
     const gitWorker = app.get(GitSyncWorkerService);
     const rotationWorker = app.get(RotationWorkerService);
     await drainGitWorker(gitWorker);
 
-    const groupPath = `clusters/issue3/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    const groupPath = `clusters/prod/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
     await api()
       .delete(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}`)
       .set('Authorization', `Bearer ${token}`)

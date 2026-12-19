@@ -13,14 +13,15 @@ import type {
   GitDestinationOutboxCountsRow,
   GitDestinationResponse,
   GitDestinationRuntimeConfig,
-  GitDestinationTenantRow,
   GitProviderName,
   GitSyncMode,
 } from '../types/index.js';
+import { isForeignKeyViolation, isUniqueViolation } from '../common/database/pg-errors.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { toSecretGroupConfigDocument } from '../render/config-documents.js';
 import { SecretGroupEntity } from '../secret-groups/entities/secret-group.entity.js';
+import { TenantEntity } from '../tenants/entities/tenant.entity.js';
 import { GitProviderRegistry } from '../git-sync/providers/git-providers.module.js';
 import { buildProjectionPath, normalizeBasePath } from '../git-sync/template/projection-path.js';
 import { renderGitDocument } from '../git-sync/render.js';
@@ -171,31 +172,29 @@ export class GitDestinationsService {
   ) {}
 
   async create(
-    tenantId: string,
     dto: CreateGitDestinationDto,
     principal: AuthPrincipal,
     requestId: string | null,
   ): Promise<GitDestinationResponse> {
-    this.tenantAccess.assertAccess(principal, tenantId);
-    await this.requireActiveTenant(tenantId);
-
     const provider = dto.provider;
     const syncMode = dto.syncMode ?? 'DIRECT_COMMIT';
     validateMode(provider, syncMode);
     const destinationId = randomUUID();
     const now = new Date();
     const credential = this.crypto.encrypt({
-      tenantId,
       destinationId,
       provider,
       credential: validateToken(dto.accessToken),
     });
     const entity: GitDestinationEntity = {
       id: destinationId,
-      tenantId,
       provider,
       displayName: validateDisplayName(dto.displayName),
-      repositoryOwnerOrGroup: validateNamePart(dto.repositoryOwnerOrGroup, 'repositoryOwnerOrGroup', true),
+      repositoryOwnerOrGroup: validateNamePart(
+        dto.repositoryOwnerOrGroup,
+        'repositoryOwnerOrGroup',
+        true,
+      ),
       repositoryName: validateNamePart(dto.repositoryName, 'repositoryName', false),
       repositoryId: dto.repositoryId?.trim() || null,
       apiBaseUrl: validateApiBaseUrl(dto.apiBaseUrl),
@@ -215,60 +214,57 @@ export class GitDestinationsService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.dataSource.transaction(async (manager) => {
-      await this.repository.insert(entity, manager);
-      await this.enqueueSyncForDestination(manager, tenantId, destinationId, 'destination_created');
-      await this.audit.record(
-        {
-          tenantId,
-          actorId: principal.subject,
-          operation: 'git_destination.created',
-          resourceType: 'git_destination',
-          resourceId: destinationId,
-          requestId,
-          outcome: 'SUCCESS',
-          metadata: {
-            provider,
-            displayName: entity.displayName,
-            repositoryOwnerOrGroup: entity.repositoryOwnerOrGroup,
-            repositoryName: entity.repositoryName,
-            branch: entity.branch,
-            basePath: entity.basePath,
-            syncMode,
-            deletionPolicy: entity.deletionPolicy,
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        await this.repository.insert(entity, manager);
+        await this.audit.record(
+          {
+            tenantId: null,
+            actorId: principal.subject,
+            operation: 'git_destination.created',
+            resourceType: 'git_destination',
+            resourceId: destinationId,
+            requestId,
+            outcome: 'SUCCESS',
+            metadata: {
+              provider,
+              displayName: entity.displayName,
+              repositoryOwnerOrGroup: entity.repositoryOwnerOrGroup,
+              repositoryName: entity.repositoryName,
+              branch: entity.branch,
+              basePath: entity.basePath,
+              syncMode,
+              deletionPolicy: entity.deletionPolicy,
+            },
           },
-        },
-        manager,
-      );
-    });
+          manager,
+        );
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictException('Git destination already exists for this repository');
+      }
+      throw error;
+    }
     return toGitDestinationResponse(entity);
   }
 
-  async list(tenantId: string, principal: AuthPrincipal): Promise<GitDestinationResponse[]> {
-    this.tenantAccess.assertAccess(principal, tenantId);
-    await this.requireTenant(tenantId);
-    const destinations = await this.repository.listForTenant(tenantId);
+  async list(): Promise<GitDestinationResponse[]> {
+    const destinations = await this.repository.list();
     return destinations.map(toGitDestinationResponse);
   }
 
-  async get(
-    tenantId: string,
-    id: string,
-    principal: AuthPrincipal,
-  ): Promise<GitDestinationResponse> {
-    this.tenantAccess.assertAccess(principal, tenantId);
-    return toGitDestinationResponse(await this.requireDestination(tenantId, id));
+  async get(id: string): Promise<GitDestinationResponse> {
+    return toGitDestinationResponse(await this.requireDestination(id));
   }
 
   async update(
-    tenantId: string,
     id: string,
     dto: UpdateGitDestinationDto,
     principal: AuthPrincipal,
     requestId: string | null,
   ): Promise<GitDestinationResponse> {
-    this.tenantAccess.assertAccess(principal, tenantId);
-    const existing = await this.requireDestination(tenantId, id);
+    const existing = await this.requireDestination(id);
     const updates: Partial<GitDestinationEntity> = {};
     const changedFields: string[] = [];
     if (dto.displayName !== undefined) {
@@ -288,7 +284,10 @@ export class GitDestinationsService {
       changedFields.push('repositoryName');
     }
     if (dto.repositoryId !== undefined) {
-      if (dto.repositoryId !== null && (dto.repositoryId.length > 256 || hasControlChars(dto.repositoryId))) {
+      if (
+        dto.repositoryId !== null &&
+        (dto.repositoryId.length > 256 || hasControlChars(dto.repositoryId))
+      ) {
         throw new BadRequestException('repositoryId is invalid');
       }
       updates.repositoryId = dto.repositoryId?.trim() || null;
@@ -329,7 +328,6 @@ export class GitDestinationsService {
     }
     if (dto.accessToken !== undefined) {
       const credential = this.crypto.encrypt({
-        tenantId,
         destinationId: id,
         provider: existing.provider,
         credential: validateToken(dto.accessToken),
@@ -346,9 +344,16 @@ export class GitDestinationsService {
       updates.lastErrorCode = null;
     }
     updates.updatedAt = new Date();
-    await this.repository.update(id, updates);
+    try {
+      await this.repository.update(id, updates);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictException('Git destination already exists for this repository');
+      }
+      throw error;
+    }
     await this.audit.record({
-      tenantId,
+      tenantId: null,
       actorId: principal.subject,
       operation: 'git_destination.updated',
       resourceType: 'git_destination',
@@ -357,20 +362,25 @@ export class GitDestinationsService {
       outcome: 'SUCCESS',
       metadata: { changedFields },
     });
-    return toGitDestinationResponse(await this.requireDestination(tenantId, id));
+    return toGitDestinationResponse(await this.requireDestination(id));
   }
 
   async remove(
-    tenantId: string,
     id: string,
     principal: AuthPrincipal,
     requestId: string | null,
   ): Promise<void> {
-    this.tenantAccess.assertAccess(principal, tenantId);
-    const existing = await this.requireDestination(tenantId, id);
-    await this.repository.delete(id);
+    const existing = await this.requireDestination(id);
+    try {
+      await this.repository.delete(id);
+    } catch (error) {
+      if (isForeignKeyViolation(error)) {
+        throw new ConflictException('Git destination is linked to one or more tenants');
+      }
+      throw error;
+    }
     await this.audit.record({
-      tenantId,
+      tenantId: null,
       actorId: principal.subject,
       operation: 'git_destination.deleted',
       resourceType: 'git_destination',
@@ -382,18 +392,16 @@ export class GitDestinationsService {
   }
 
   async testConnection(
-    tenantId: string,
     id: string,
     principal: AuthPrincipal,
     requestId: string | null,
   ): Promise<{ ok: boolean; message: string; defaultBranch: string | null }> {
-    this.tenantAccess.assertAccess(principal, tenantId);
-    const destination = await this.requireDestination(tenantId, id);
+    const destination = await this.requireDestination(id);
     try {
       const config = this.toRuntimeConfig(destination);
       const result = await this.providerRegistry.get(destination.provider).testConnection(config);
       await this.audit.record({
-        tenantId,
+        tenantId: null,
         actorId: principal.subject,
         operation: 'git_destination.tested',
         resourceType: 'git_destination',
@@ -410,7 +418,7 @@ export class GitDestinationsService {
     } catch (error) {
       const code = this.errorCode(error);
       await this.audit.record({
-        tenantId,
+        tenantId: null,
         actorId: principal.subject,
         operation: 'git_destination.tested',
         resourceType: 'git_destination',
@@ -424,31 +432,18 @@ export class GitDestinationsService {
   }
 
   async preview(
-    tenantId: string,
     id: string,
     dto: PreviewGitDestinationDto,
     principal: AuthPrincipal,
   ): Promise<{ path: string; format: 'json' | 'yaml'; content: string }> {
-    this.tenantAccess.assertAccess(principal, tenantId);
-    const destination = await this.requireDestination(tenantId, id);
+    this.tenantAccess.assertAccess(principal, dto.tenantId);
+    const destination = await this.requireDestination(id);
+    const tenant = await this.requireLinkedTenant(dto.tenantId, id);
     const group = await this.dataSource.getRepository(SecretGroupEntity).findOne({
-      where: { id: dto.secretGroupId, tenantId },
+      where: { id: dto.secretGroupId, tenantId: dto.tenantId },
     });
     if (!group || group.status !== 'ACTIVE') {
       throw new NotFoundException('Secret group not found');
-    }
-    const tenantRows = (await this.dataSource.query(
-      `SELECT id, name, metadata, sync_location FROM tenants WHERE id = $1`,
-      [tenantId],
-    )) as Array<{
-      id: string;
-      name: string;
-      metadata: Record<string, unknown>;
-      sync_location: string;
-    }>;
-    const tenant = tenantRows[0];
-    if (!tenant) {
-      throw new NotFoundException('Tenant not found');
     }
     try {
       const path = buildProjectionPath({
@@ -458,7 +453,7 @@ export class GitDestinationsService {
           id: tenant.id,
           name: tenant.name,
           metadata: tenant.metadata ?? {},
-          syncLocation: tenant.sync_location,
+          syncLocation: tenant.syncLocation,
         },
         secretGroup: {
           id: group.id,
@@ -483,31 +478,38 @@ export class GitDestinationsService {
   }
 
   async requestSync(
-    tenantId: string,
     id: string,
     principal: AuthPrincipal,
     requestId: string | null,
   ): Promise<{ status: 'QUEUED'; destinationId: string; queued: number }> {
-    this.tenantAccess.assertAccess(principal, tenantId);
-    await this.requireActiveTenant(tenantId);
-    const destination = await this.requireDestination(tenantId, id);
+    const destination = await this.requireDestination(id);
+    const tenants = await this.repository.listTenantsForDestination(id);
+    const accessibleTenants = tenants.filter((tenant) =>
+      this.tenantAccess.canAccess(principal, tenant.id),
+    );
+    for (const tenant of accessibleTenants) {
+      await this.requireActiveTenant(tenant.id);
+    }
     const queued = await this.dataSource.transaction(async (manager) => {
-      const count = await this.enqueueSyncForDestination(
-        manager,
-        tenantId,
-        destination.id,
-        'manual-sync',
-      );
+      let count = 0;
+      for (const tenant of accessibleTenants) {
+        count += await this.enqueueSyncForTenant(
+          manager,
+          tenant.id,
+          destination.id,
+          'manual-sync',
+        );
+      }
       await this.audit.record(
         {
-          tenantId,
+          tenantId: null,
           actorId: principal.subject,
           operation: 'git_destination.sync_requested',
           resourceType: 'git_destination',
           resourceId: id,
           requestId,
           outcome: 'SUCCESS',
-          metadata: { queued: count },
+          metadata: { queued: count, tenants: accessibleTenants.length },
         },
         manager,
       );
@@ -517,7 +519,6 @@ export class GitDestinationsService {
   }
 
   async syncStatus(
-    tenantId: string,
     id: string,
     principal: AuthPrincipal,
   ): Promise<{
@@ -532,18 +533,24 @@ export class GitDestinationsService {
       oldestPendingAt: string | null;
     };
   }> {
-    this.tenantAccess.assertAccess(principal, tenantId);
-    const destination = await this.requireDestination(tenantId, id);
-    const rows = (await this.dataSource.query(
-      `SELECT count(*) FILTER (WHERE status = 'PENDING')::int AS pending,
-              count(*) FILTER (WHERE status = 'PROCESSING')::int AS processing,
-              count(*) FILTER (WHERE status = 'DEAD')::int AS dead,
-              min(created_at) FILTER (WHERE status = 'PENDING') AS oldest_pending_at
-         FROM outbox_events
-        WHERE tenant_id = $1 AND aggregate_type = 'secret_group'`,
-      [tenantId],
-    )) as GitDestinationOutboxCountsRow[];
-    const counts = rows[0] ?? { pending: 0, processing: 0, dead: 0, oldest_pending_at: null };
+    const destination = await this.requireDestination(id);
+    const tenants = await this.repository.listTenantsForDestination(id);
+    const tenantIds = tenants
+      .filter((tenant) => this.tenantAccess.canAccess(principal, tenant.id))
+      .map((tenant) => tenant.id);
+    const rows = tenantIds.length
+      ? ((await this.dataSource.query(
+          `SELECT count(*) FILTER (WHERE status = 'PENDING')::int AS pending,
+                  count(*) FILTER (WHERE status = 'PROCESSING')::int AS processing,
+                  count(*) FILTER (WHERE status = 'DEAD')::int AS dead,
+                  min(created_at) FILTER (WHERE status = 'PENDING') AS oldest_pending_at
+             FROM outbox_events
+            WHERE tenant_id = ANY($1::uuid[]) AND aggregate_type = 'secret_group'`,
+          [tenantIds],
+        )) as GitDestinationOutboxCountsRow[])
+      : [];
+    const counts =
+      rows[0] ?? { pending: 0, processing: 0, dead: 0, oldest_pending_at: null };
     return {
       destinationId: id,
       status: destination.status,
@@ -560,34 +567,15 @@ export class GitDestinationsService {
     };
   }
 
-  toRuntimeConfig(destination: GitDestinationEntity): GitDestinationRuntimeConfig {
-    const credential = this.crypto.decrypt({
-      tenantId: destination.tenantId,
-      destinationId: destination.id,
-      provider: destination.provider,
-      ciphertext: destination.credentialCiphertext,
-      nonce: destination.credentialNonce,
-      authTag: destination.credentialAuthTag,
-    });
-    return {
-      tenantId: destination.tenantId,
-      destinationId: destination.id,
-      provider: destination.provider,
-      ownerOrGroup: destination.repositoryOwnerOrGroup,
-      repositoryName: destination.repositoryName,
-      repositoryId: destination.repositoryId,
-      apiBaseUrl: destination.apiBaseUrl,
-      branch: destination.branch,
-      basePath: destination.basePath,
-      fileExtension: destination.fileExtension,
-      outputTemplate: destination.outputTemplate,
-      syncMode: destination.syncMode,
-      deletionPolicy: destination.deletionPolicy as GitDeletionPolicy,
-      credential,
-    };
+  async requireDestination(id: string, manager?: EntityManager): Promise<GitDestinationEntity> {
+    const destination = await this.repository.findById(id, manager);
+    if (!destination) {
+      throw new NotFoundException('Git destination not found');
+    }
+    return destination;
   }
 
-  private async enqueueSyncForDestination(
+  async enqueueSyncForTenant(
     manager: EntityManager,
     tenantId: string,
     destinationId: string,
@@ -625,13 +613,53 @@ export class GitDestinationsService {
     return groups.length + 1;
   }
 
-  private async requireTenant(tenantId: string): Promise<GitDestinationTenantRow> {
-    const rows = (await this.dataSource.query(
-      `SELECT id, status FROM tenants WHERE id = $1 AND status <> 'DELETED'`,
-      [tenantId],
-    )) as GitDestinationTenantRow[];
-    const tenant = rows[0];
-    if (!tenant) {
+  toRuntimeConfig(destination: GitDestinationEntity): GitDestinationRuntimeConfig {
+    const credential = this.crypto.decrypt({
+      destinationId: destination.id,
+      provider: destination.provider,
+      ciphertext: destination.credentialCiphertext,
+      nonce: destination.credentialNonce,
+      authTag: destination.credentialAuthTag,
+    });
+    return {
+      destinationId: destination.id,
+      provider: destination.provider,
+      ownerOrGroup: destination.repositoryOwnerOrGroup,
+      repositoryName: destination.repositoryName,
+      repositoryId: destination.repositoryId,
+      apiBaseUrl: destination.apiBaseUrl,
+      branch: destination.branch,
+      basePath: destination.basePath,
+      fileExtension: destination.fileExtension,
+      outputTemplate: destination.outputTemplate,
+      syncMode: destination.syncMode,
+      deletionPolicy: destination.deletionPolicy as GitDeletionPolicy,
+      credential,
+    };
+  }
+
+  private async requireLinkedTenant(
+    tenantId: string,
+    destinationId: string,
+  ): Promise<TenantEntity> {
+    const tenant = await this.dataSource.getRepository(TenantEntity).findOne({
+      where: { id: tenantId },
+    });
+    if (
+      !tenant ||
+      tenant.status === 'DELETED' ||
+      tenant.gitDestinationId !== destinationId
+    ) {
+      throw new NotFoundException('Git destination is not linked to this tenant');
+    }
+    return tenant;
+  }
+
+  private async requireTenant(tenantId: string): Promise<TenantEntity> {
+    const tenant = await this.dataSource.getRepository(TenantEntity).findOne({
+      where: { id: tenantId },
+    });
+    if (!tenant || tenant.status === 'DELETED') {
       throw new NotFoundException('Tenant not found');
     }
     return tenant;
@@ -642,15 +670,6 @@ export class GitDestinationsService {
     if (tenant.status !== 'ACTIVE') {
       throw new ConflictException('Tenant is not active');
     }
-  }
-
-  private async requireDestination(tenantId: string, id: string): Promise<GitDestinationEntity> {
-    await this.requireTenant(tenantId);
-    const destination = await this.repository.findByIdForTenant(id, tenantId);
-    if (!destination) {
-      throw new NotFoundException('Git destination not found');
-    }
-    return destination;
   }
 
   private errorCode(error: unknown): string {

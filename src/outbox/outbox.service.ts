@@ -9,9 +9,10 @@ export class OutboxService {
   async enqueue(manager: EntityManager, input: EnqueueOutboxInput): Promise<boolean> {
     const destinations: unknown[] = await manager.query(
       `SELECT 1
-         FROM git_destinations
-        WHERE tenant_id = $1
-          AND status IN ('ACTIVE', 'ERROR')
+         FROM tenants t
+         JOIN git_destinations d ON d.id = t.git_destination_id
+        WHERE t.id = $1
+          AND d.status IN ('ACTIVE', 'ERROR')
         LIMIT 1`,
       [input.tenantId],
     );

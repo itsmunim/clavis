@@ -1,4 +1,4 @@
-import { IsObject, IsOptional, IsString } from 'class-validator';
+import { IsObject, IsOptional, IsString, IsUUID } from 'class-validator';
 
 export class CreateTenantDto {
   @IsString()
@@ -11,4 +11,8 @@ export class CreateTenantDto {
   @IsOptional()
   @IsString()
   syncLocation?: string;
+
+  @IsOptional()
+  @IsUUID()
+  gitDestinationId?: string;
 }

@@ -39,7 +39,7 @@ modes for Kubernetes Secrets:
 flowchart LR
   Operator["Operator / CI"] -->|"POST or PUT secret group<br/>plaintext + JWT"| API["Clavis API"]
   API -->|"AES-256-GCM envelope encryption"| DB[("PostgreSQL<br/>authoritative encrypted store<br/>encrypted payloads + wrapped keys + audit")]
-  API -->|"outbox event in same transaction<br/>only when a Git destination exists"| Outbox[("Outbox")]
+  API -->|"outbox event in same transaction<br/>only when a Git destination is linked"| Outbox[("Outbox")]
 
   subgraph Direct["Without GitOps: direct delivery"]
     DB --> DirectRender["DB-backed render<br/>POST .../secret-groups/:id/kubernetes-secret"]
@@ -95,7 +95,7 @@ Clavis ships as one image with three runtime roles:
 
 1. The API writes tenant, secret-group, key-rotation, and rewrap changes to
    PostgreSQL and inserts a Git sync outbox event in the same transaction.
-   Outbox events are only inserted when the tenant has at least one Git
+   Outbox events are only inserted when the tenant has a linked Git
    destination with status `ACTIVE` or `ERROR`; writes and audit records still
    happen when no destination exists.
 2. A worker claims a bounded batch (`OUTBOX_BATCH_SIZE`) using
@@ -103,7 +103,7 @@ Clavis ships as one image with three runtime roles:
    and takes a 60-second lease. Expired `PROCESSING` leases can be reclaimed by
    another worker.
 3. The worker completes superseded events for the same aggregate without
-   syncing and resolves the tenant's active/error destinations.
+   syncing and resolves the tenant's linked active/error destination.
 4. Each destination is serialized with a PostgreSQL advisory lock. Under that
    lock the worker re-reads the authoritative tenant/group state and renders
    the encrypted `EncryptedTenant`/`EncryptedSecretGroup` documents, then reads
@@ -113,17 +113,18 @@ Clavis ships as one image with three runtime roles:
    `OUTBOX_MAX_ATTEMPTS`, after which the event becomes `DEAD`. Destination
    failures set `status=ERROR` and record `lastErrorCode`.
 
-Creating a Git destination enqueues an initial backfill for the tenant document
-and all active secret groups. A manual `/sync` request enqueues the same set.
-Multiple workers can run safely against the same database because batch claims
-use `SKIP LOCKED` and destination writes use advisory locks.
+Linking a tenant to a Git destination enqueues an initial backfill for the
+tenant document and all active secret groups. A manual `/sync` request enqueues
+the same set for tenants linked to that destination. Multiple workers can run
+safely against the same database because batch claims use `SKIP LOCKED` and
+destination writes use advisory locks.
 
 **Worker prerequisite:** configure `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE`, create
-the tenant's Git destination with a provider access token, and test the
-connection before starting or scaling `ROLE=worker` replicas for Git sync. If no
-destination exists, no Git outbox events are created and the Git sync loop has
-nothing to do. The worker role also processes async key-rewrap jobs, which are
-independent of Git destinations.
+a Git destination with a provider access token, link it to the tenant, and test
+the connection before starting or scaling `ROLE=worker` replicas for Git sync.
+If no destination is linked, no Git outbox events are created and the Git sync
+loop has nothing to do. The worker role also processes async key-rewrap jobs,
+which are independent of Git destinations.
 
 ## Status
 
@@ -137,8 +138,9 @@ Implemented:
 - Reverse rendering from Git `EncryptedTenant` + `EncryptedSecretGroup`
   documents.
 - Key rotation, asynchronous rewrap jobs, key listing, and retirement.
-- Tenant Git destinations (GitLab first; GitHub also supported), encrypted
-  destination credentials, preview/dry-run/test/sync/status APIs, and a
+- Git destinations as top-level repository constructs (GitLab first; GitHub
+  also supported), tenant-to-destination links, encrypted destination
+  credentials, preview/dry-run/test/sync/status APIs, and a
   PostgreSQL-outbox-driven sync worker.
 - Tenant and secret-group Git projections under a tenant-owned path.
 - Transactional outbox, audit records, health endpoints, Prometheus metrics,
@@ -240,6 +242,10 @@ Open `http://localhost:3000/docs` to try the API.
    { "name": "db-creds", "data": { "username": "app", "password": "new-s3cr3t" } }
    ```
 
+To exercise Git projection, first create a destination at
+`POST /api/v1/git-destinations`, then create or update a tenant with
+`gitDestinationId`, and use `POST /api/v1/git-destinations/:id/sync`.
+
 Swagger persists the authorization in the browser after a page reload. For a
 curl check, use:
 
@@ -339,15 +345,16 @@ for i in 1 2 3; do
 done
 ```
 
-All four service containers point at the same PostgreSQL database. Tenant Git
-destinations and `syncLocation` values are stored in that database, so every
-worker claims from the same outbox and projects to the same configured Git
-locations. Scale workers horizontally by adding more `ROLE=worker` containers.
+All four service containers point at the same PostgreSQL database. Git
+destinations, tenant destination links, and `syncLocation` values are stored in
+that database, so every worker claims from the same outbox and projects to the
+same configured Git locations. Scale workers horizontally by adding more
+`ROLE=worker` containers.
 
-Start worker replicas after creating and testing at least one tenant Git
-destination with a valid provider credential. Without a destination, no Git
-outbox events are created; workers then only have async key-rewrap work (if
-any).
+Start worker replicas after creating and testing a Git destination and linking
+it to at least one tenant with a valid provider credential. Without a linked
+destination, no Git outbox events are created; workers then only have async
+key-rewrap work (if any).
 
 ## Authentication
 
@@ -381,7 +388,7 @@ The complete `scopes` list supported by the JWT guard is:
 | `tenant-key:rotate` | Rotate a tenant's active KEK version |
 | `tenant-key:rewrap` | Start and monitor asynchronous rewrap jobs |
 | `tenant-key:retire` | Retire an old KEK version |
-| `git-destination:manage` | Create, update, test, and run tenant Git destinations |
+| `git-destination:manage` | Create, update, test, and run Git destinations |
 | `audit:read` | Reserved for audit-event read access |
 
 Use `tenants: ["*"]` for every tenant, or list specific tenant UUIDs to
@@ -412,24 +419,27 @@ POST   /tenants/:tenantId/keys/:version/retire
 POST   /tenants/:tenantId/rewrap
 GET    /tenants/:tenantId/rewrap/:jobId
 
-POST   /tenants/:tenantId/git-destinations
-GET    /tenants/:tenantId/git-destinations
-GET    /tenants/:tenantId/git-destinations/:destinationId
-PATCH  /tenants/:tenantId/git-destinations/:destinationId
-DELETE /tenants/:tenantId/git-destinations/:destinationId
-POST   /tenants/:tenantId/git-destinations/:destinationId/test
-POST   /tenants/:tenantId/git-destinations/:destinationId/preview
-POST   /tenants/:tenantId/git-destinations/:destinationId/dry-run
-POST   /tenants/:tenantId/git-destinations/:destinationId/sync
-GET    /tenants/:tenantId/git-destinations/:destinationId/sync-status
+POST   /git-destinations
+GET    /git-destinations
+GET    /git-destinations/:destinationId
+PATCH  /git-destinations/:destinationId
+DELETE /git-destinations/:destinationId
+POST   /git-destinations/:destinationId/test
+POST   /git-destinations/:destinationId/preview
+POST   /git-destinations/:destinationId/dry-run
+POST   /git-destinations/:destinationId/sync
+GET    /git-destinations/:destinationId/sync-status
 ```
 
 The full request/response schema is available in Swagger at `/docs`.
 
 ## Git projection
 
-Each tenant owns a Git destination (repository, branch, credentials, base path).
-The tenant owns a `syncLocation` directory; each secret group owns a
+A Git destination is a repository-level construct identified by
+`provider + repositoryOwnerOrGroup + repositoryName`. Tenants reference one by
+`gitDestinationId`; that link can be set when creating a tenant or later by
+updating the tenant. A destination can be deleted only while no tenant links to
+it. The tenant owns a `syncLocation` directory; each secret group owns a
 `syncLocation` relative to that tenant directory.
 
 ```text

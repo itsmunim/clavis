@@ -16,7 +16,6 @@ export interface EncryptedGitCredential {
 
 export interface GitDestinationResponse {
   id: string;
-  tenantId: string;
   provider: GitProviderName;
   displayName: string;
   repositoryOwnerOrGroup: string;

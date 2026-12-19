@@ -121,6 +121,11 @@ export function buildOpenApiDocument(): OpenAPIObject {
               description: 'Directory for this tenant inside the Git destination. Defaults to tenants/{{tenant.id}}.',
               example: 'tenants/{{tenant.id}}',
             },
+            gitDestinationId: {
+              type: 'string',
+              format: 'uuid',
+              description: 'Existing Git destination to link when the tenant is created.',
+            },
           },
         },
         TenantUpdate: {
@@ -129,6 +134,12 @@ export function buildOpenApiDocument(): OpenAPIObject {
             name: { type: 'string' },
             metadata: { type: 'object', additionalProperties: true },
             syncLocation: { type: 'string' },
+            gitDestinationId: {
+              type: 'string',
+              format: 'uuid',
+              nullable: true,
+              description: 'Set to link or replace the tenant Git destination; null detaches it.',
+            },
             status: { type: 'string', enum: ['ACTIVE', 'SUSPENDED'] },
           },
         },
@@ -140,6 +151,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
             status: { type: 'string', enum: ['ACTIVE', 'SUSPENDED', 'DELETING', 'DELETED'] },
             activeKekVersion: { type: 'integer' },
             syncLocation: { type: 'string' },
+            gitDestinationId: { type: 'string', format: 'uuid', nullable: true },
             metadata: { type: 'object', additionalProperties: true },
             createdAt: { type: 'string', format: 'date-time' },
             updatedAt: { type: 'string', format: 'date-time' },
@@ -326,7 +338,6 @@ export function buildOpenApiDocument(): OpenAPIObject {
           type: 'object',
           properties: {
             id: { type: 'string', format: 'uuid' },
-            tenantId: { type: 'string', format: 'uuid' },
             provider: { type: 'string', enum: ['GITHUB', 'GITLAB'] },
             displayName: { type: 'string' },
             repositoryOwnerOrGroup: { type: 'string' },
@@ -756,11 +767,10 @@ export function buildOpenApiDocument(): OpenAPIObject {
           },
         },
       },
-      '/api/v1/tenants/{tenantId}/git-destinations': {
+      '/api/v1/git-destinations': {
         post: {
           tags: ['Git destinations'],
-          summary: 'Create a Git destination for the tenant',
-          parameters: [{ $ref: '#/components/parameters/TenantId' }],
+          summary: 'Create a Git destination',
           requestBody: jsonBody({ $ref: '#/components/schemas/GitDestinationCreate' }, {
             provider: 'GITLAB',
             displayName: 'prod config repo',
@@ -781,8 +791,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
         },
         get: {
           tags: ['Git destinations'],
-          summary: 'List tenant Git destinations',
-          parameters: [{ $ref: '#/components/parameters/TenantId' }],
+          summary: 'List Git destinations',
           responses: {
             '200': {
               description: 'Destinations',
@@ -800,14 +809,11 @@ export function buildOpenApiDocument(): OpenAPIObject {
           },
         },
       },
-      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}': {
+      '/api/v1/git-destinations/{destinationId}': {
         get: {
           tags: ['Git destinations'],
           summary: 'Get a Git destination',
-          parameters: [
-            { $ref: '#/components/parameters/TenantId' },
-            { $ref: '#/components/parameters/DestinationId' },
-          ],
+          parameters: [{ $ref: '#/components/parameters/DestinationId' }],
           responses: {
             '200': jsonResponse('Destination', { $ref: '#/components/schemas/GitDestination' }),
             '401': errorResponse,
@@ -818,10 +824,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
         patch: {
           tags: ['Git destinations'],
           summary: 'Update a Git destination',
-          parameters: [
-            { $ref: '#/components/parameters/TenantId' },
-            { $ref: '#/components/parameters/DestinationId' },
-          ],
+          parameters: [{ $ref: '#/components/parameters/DestinationId' }],
           requestBody: jsonBody({ $ref: '#/components/schemas/GitDestinationUpdate' }, {
             branch: 'main',
             status: 'ACTIVE',
@@ -832,31 +835,27 @@ export function buildOpenApiDocument(): OpenAPIObject {
             '401': errorResponse,
             '403': errorResponse,
             '404': errorResponse,
+            '409': errorResponse,
           },
         },
         delete: {
           tags: ['Git destinations'],
-          summary: 'Delete a Git destination',
-          parameters: [
-            { $ref: '#/components/parameters/TenantId' },
-            { $ref: '#/components/parameters/DestinationId' },
-          ],
+          summary: 'Delete an unlinked Git destination',
+          parameters: [{ $ref: '#/components/parameters/DestinationId' }],
           responses: {
             '204': { description: 'Deleted' },
             '401': errorResponse,
             '403': errorResponse,
             '404': errorResponse,
+            '409': errorResponse,
           },
         },
       },
-      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/test': {
+      '/api/v1/git-destinations/{destinationId}/test': {
         post: {
           tags: ['Git destinations'],
           summary: 'Test repository access',
-          parameters: [
-            { $ref: '#/components/parameters/TenantId' },
-            { $ref: '#/components/parameters/DestinationId' },
-          ],
+          parameters: [{ $ref: '#/components/parameters/DestinationId' }],
           responses: {
             '200': jsonResponse('Connection result', {
               type: 'object',
@@ -872,18 +871,18 @@ export function buildOpenApiDocument(): OpenAPIObject {
           },
         },
       },
-      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/preview': {
+      '/api/v1/git-destinations/{destinationId}/preview': {
         post: {
           tags: ['Git destinations'],
-          summary: 'Preview the encrypted Git document for a secret group',
-          parameters: [
-            { $ref: '#/components/parameters/TenantId' },
-            { $ref: '#/components/parameters/DestinationId' },
-          ],
+          summary: 'Preview the encrypted Git document for a tenant secret group',
+          parameters: [{ $ref: '#/components/parameters/DestinationId' }],
           requestBody: jsonBody({
             type: 'object',
-            required: ['secretGroupId'],
-            properties: { secretGroupId: { type: 'string', format: 'uuid' } },
+            required: ['tenantId', 'secretGroupId'],
+            properties: {
+              tenantId: { type: 'string', format: 'uuid' },
+              secretGroupId: { type: 'string', format: 'uuid' },
+            },
           }),
           responses: {
             '200': jsonResponse('Encrypted preview', {
@@ -901,18 +900,18 @@ export function buildOpenApiDocument(): OpenAPIObject {
           },
         },
       },
-      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/dry-run': {
+      '/api/v1/git-destinations/{destinationId}/dry-run': {
         post: {
           tags: ['Git destinations'],
           summary: 'Alias for preview',
-          parameters: [
-            { $ref: '#/components/parameters/TenantId' },
-            { $ref: '#/components/parameters/DestinationId' },
-          ],
+          parameters: [{ $ref: '#/components/parameters/DestinationId' }],
           requestBody: jsonBody({
             type: 'object',
-            required: ['secretGroupId'],
-            properties: { secretGroupId: { type: 'string', format: 'uuid' } },
+            required: ['tenantId', 'secretGroupId'],
+            properties: {
+              tenantId: { type: 'string', format: 'uuid' },
+              secretGroupId: { type: 'string', format: 'uuid' },
+            },
           }),
           responses: {
             '200': jsonResponse('Encrypted preview', {
@@ -930,14 +929,11 @@ export function buildOpenApiDocument(): OpenAPIObject {
           },
         },
       },
-      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/sync': {
+      '/api/v1/git-destinations/{destinationId}/sync': {
         post: {
           tags: ['Git destinations'],
-          summary: 'Queue a manual sync for this destination',
-          parameters: [
-            { $ref: '#/components/parameters/TenantId' },
-            { $ref: '#/components/parameters/DestinationId' },
-          ],
+          summary: 'Queue a manual sync for linked tenants',
+          parameters: [{ $ref: '#/components/parameters/DestinationId' }],
           responses: {
             '202': jsonResponse('Sync queued', {
               type: 'object',
@@ -953,14 +949,11 @@ export function buildOpenApiDocument(): OpenAPIObject {
           },
         },
       },
-      '/api/v1/tenants/{tenantId}/git-destinations/{destinationId}/sync-status': {
+      '/api/v1/git-destinations/{destinationId}/sync-status': {
         get: {
           tags: ['Git destinations'],
-          summary: 'Get destination and outbox sync status',
-          parameters: [
-            { $ref: '#/components/parameters/TenantId' },
-            { $ref: '#/components/parameters/DestinationId' },
-          ],
+          summary: 'Get destination and linked-tenant outbox sync status',
+          parameters: [{ $ref: '#/components/parameters/DestinationId' }],
           responses: {
             '200': jsonResponse('Sync status', { type: 'object', additionalProperties: true }),
             '401': errorResponse,

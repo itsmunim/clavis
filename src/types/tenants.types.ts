@@ -9,6 +9,7 @@ export interface TenantResponse {
   status: TenantStatus;
   activeKekVersion: number;
   syncLocation: string;
+  gitDestinationId: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;

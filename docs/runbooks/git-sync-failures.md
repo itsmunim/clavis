@@ -3,7 +3,7 @@
 ## Symptoms
 
 - Destination `status=ERROR`.
-- `GET /api/v1/tenants/:tenantId/git-destinations/:id/sync-status` shows
+- `GET /api/v1/git-destinations/:id/sync-status` shows
   `outbox.dead > 0` or a growing `outbox.pending`.
 - `clavis_git_sync_destination_failures_total` or
   `clavis_git_sync_events_total{outcome="failed"}` increases.
@@ -15,7 +15,7 @@
 2. Test the connection:
 
    ```sh
-   curl -fsS -X POST "$BASE_URL/api/v1/tenants/$TENANT_ID/git-destinations/$DESTINATION_ID/test" \
+   curl -fsS -X POST "$BASE_URL/api/v1/git-destinations/$DESTINATION_ID/test" \
      -H "Authorization: Bearer $TOKEN"
    ```
 
@@ -41,7 +41,7 @@
 - For `DEAD` events, trigger a manual sync to enqueue fresh events:
 
   ```sh
-  curl -fsS -X POST "$BASE_URL/api/v1/tenants/$TENANT_ID/git-destinations/$DESTINATION_ID/sync" \
+  curl -fsS -X POST "$BASE_URL/api/v1/git-destinations/$DESTINATION_ID/sync" \
     -H "Authorization: Bearer $TOKEN"
   ```
 

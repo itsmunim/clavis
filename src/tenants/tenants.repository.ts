@@ -24,7 +24,17 @@ export class TenantsRepository {
 
   async update(
     id: string,
-    changes: Partial<Pick<TenantEntity, 'name' | 'status' | 'metadata' | 'syncLocation' | 'updatedAt'>>,
+    changes: Partial<
+      Pick<
+        TenantEntity,
+        | 'name'
+        | 'status'
+        | 'metadata'
+        | 'syncLocation'
+        | 'gitDestinationId'
+        | 'updatedAt'
+      >
+    >,
     manager: EntityManager,
   ): Promise<void> {
     await this.repo(manager).update(
