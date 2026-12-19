@@ -519,6 +519,23 @@ completion can be distinguished from successful Git delivery.
 | `pnpm migration:generate` | Generate a date-named migration from entity changes against the target database via TypeORM CLI |
 | `pnpm load:smoke` | Read-only HTTP load smoke |
 
+## Security audit
+
+Audit date: 2026-12-19. Security audit result: **0 high, medium, or critical
+issues**.
+
+| Check | Result |
+| --- | --- |
+| `pnpm audit --prod` | 0 issues across 181 production dependencies |
+| `pnpm audit --audit-level moderate` | 0 issues across 697 total dependencies, including dev and optional |
+| `pnpm lint` | Pass |
+| `pnpm typecheck` | Pass |
+| `pnpm build` | Pass |
+| `pnpm test:coverage` | 86 tests passing, 72.2% line coverage |
+
+We pinned `minimatch` to `11.0.13` to clear a dev-only low advisory. Re-run the
+audit after dependency updates.
+
 ## Security notes
 
 - Keep `secrets/` out of Git and container images.
