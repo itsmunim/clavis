@@ -9,7 +9,7 @@
 
 # Clavis
 
-**Clavis** (Latin for “key”) is a small, multi-tenant secret manager built for Kubernetes.
+**Clavis** (Latin for “key”) is a lightweight, multi-tenant secret manager designed primarily for Kubernetes, but flexible enough to be used independently in any environment.
 
 It gives applications and teams one place to manage secrets, while supporting two ways to deliver them:
 
