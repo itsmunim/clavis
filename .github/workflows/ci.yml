@@ -97,6 +97,10 @@ jobs:
           echo "Previous release: v${LATEST}" >> "$GITHUB_STEP_SUMMARY"
           echo "Next release: v${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_STEP_SUMMARY"
 
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
@@ -121,6 +125,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
