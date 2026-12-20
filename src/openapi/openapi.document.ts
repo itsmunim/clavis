@@ -82,7 +82,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
           scheme: 'bearer',
           bearerFormat: 'JWT',
           description:
-            'Access token for API calls. Clavis-issued EdDSA JWT: obtain one from POST /api/v1/oauth/token with client credentials, or mint an operator token locally with ./scripts/generate-local-jwt.mjs (paste the value from secrets/local-token without a Bearer prefix). Claims: sub, scope, tenants[].',
+            'Access token for API calls. Clavis-issued EdDSA JWT: obtain one from POST /api/v1/oauth/token with client credentials. A local bootstrap token (minted with ./scripts/generate-bootstrap-token.mjs, stored in secrets/bootstrap-token) only has the client:manage scope for registering API clients. Claims: sub, scope, tenants[].',
         },
         clientBasicAuth: {
           type: 'http',

@@ -5,20 +5,23 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 
+// Mints the short-lived bootstrap token used to register API clients.
+// It carries only the client:manage scope and no tenant access, so it cannot
+// read secrets or modify other resources.
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const defaultKeyPath = join(scriptDir, '..', 'secrets', 'token-signing-key');
-const defaultTokenPath = join(scriptDir, '..', 'secrets', 'local-token');
+const defaultTokenPath = join(scriptDir, '..', 'secrets', 'bootstrap-token');
 
 const keyPath = process.env.TOKEN_SIGNING_KEY_FILE
   ? resolve(process.env.TOKEN_SIGNING_KEY_FILE)
   : defaultKeyPath;
-const tokenPath = process.env.LOCAL_TOKEN_FILE
-  ? resolve(process.env.LOCAL_TOKEN_FILE)
+const tokenPath = process.env.BOOTSTRAP_TOKEN_FILE
+  ? resolve(process.env.BOOTSTRAP_TOKEN_FILE)
   : defaultTokenPath;
 
-const ttlDays = Number(process.env.LOCAL_TOKEN_TTL_DAYS ?? '30');
-if (!Number.isInteger(ttlDays) || ttlDays <= 0) {
-  console.error('LOCAL_TOKEN_TTL_DAYS must be a positive integer');
+const ttlHours = Number(process.env.BOOTSTRAP_TOKEN_TTL_HOURS ?? '1');
+if (!Number.isInteger(ttlHours) || ttlHours <= 0) {
+  console.error('BOOTSTRAP_TOKEN_TTL_HOURS must be a positive integer');
   process.exit(1);
 }
 
@@ -27,7 +30,7 @@ try {
   privatePem = (await readFile(keyPath, 'utf8')).trim();
 } catch {
   console.error(`Token signing key could not be read: ${keyPath}`);
-  console.error('Generate it first with: ./scripts/generate-token-keys.sh');
+  console.error('Generate it first with: ./scripts/generate-root-key.sh');
   process.exit(1);
 }
 
@@ -38,29 +41,13 @@ if (privateKey.asymmetricKeyType !== 'ed25519') {
 }
 
 const now = Date.now();
-const expiresAt = new Date(now + ttlDays * 24 * 60 * 60 * 1000);
+const expiresAt = new Date(now + ttlHours * 60 * 60 * 1000);
 const token = await new SignJWT({
-  scope: [
-    'tenant:create',
-    'tenant:read',
-    'tenant:update',
-    'secret-group:create',
-    'secret-group:read-metadata',
-    'secret-group:update',
-    'secret-group:delete',
-    'secret-group:read-plaintext',
-    'tenant-key:rotate',
-    'tenant-key:rewrap',
-    'tenant-key:retire',
-    'git-destination:manage',
-    'template:manage',
-    'client:manage',
-    'audit:read',
-  ].join(' '),
-  tenants: ['*'],
+  scope: 'client:manage',
+  tenants: [],
 })
   .setProtectedHeader({ alg: 'EdDSA' })
-  .setSubject('local-operator')
+  .setSubject('bootstrap')
   .setIssuedAt(Math.floor(now / 1000))
   .setIssuer('clavis')
   .setAudience('clavis')
@@ -72,4 +59,4 @@ await chmod(tokenPath, 0o600);
 
 console.log(`Wrote ${tokenPath}`);
 console.log(`Expires ${expiresAt.toISOString()}`);
-console.log('Paste this JWT into Swagger Authorize without the Bearer prefix.');
+console.log('Use this token only to manage API clients (client:manage).');

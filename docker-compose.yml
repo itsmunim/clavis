@@ -26,8 +26,8 @@ services:
       - >-
         node scripts/generate-keys.mjs /secrets &&
         TOKEN_SIGNING_KEY_FILE=/secrets/token-signing-key
-        LOCAL_TOKEN_FILE=/secrets/local-token
-        node scripts/generate-local-jwt.mjs
+        BOOTSTRAP_TOKEN_FILE=/secrets/bootstrap-token
+        node scripts/generate-bootstrap-token.mjs
     volumes:
       - ./secrets:/secrets
 
