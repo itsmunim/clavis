@@ -46,15 +46,6 @@ export class CreateGitDestinationDto {
   @MaxLength(512)
   basePath?: string;
 
-  @IsOptional()
-  @IsIn(['json', 'yaml'])
-  fileExtension?: 'json' | 'yaml';
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(16384)
-  outputTemplate?: string;
-
   @IsString()
   @MinLength(1)
   @MaxLength(4096)

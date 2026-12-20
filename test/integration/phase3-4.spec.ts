@@ -17,6 +17,7 @@ import { AppConfigService } from '../../src/common/config/app-config.service.js'
 import { createDataSource } from '../../src/database/data-source-options.js';
 import { GitDestinationRepository } from '../../src/git-destinations/git-destination.repository.js';
 import { GitDestinationsService } from '../../src/git-destinations/git-destinations.service.js';
+import { TemplatesRepository } from '../../src/templates/templates.repository.js';
 import { GitProviderRegistry } from '../../src/git-sync/providers/git-providers.module.js';
 import { GitSyncWorkerService } from '../../src/git-sync/git-sync.worker.js';
 import { TenantKeyVersionRepository } from '../../src/key-management/tenant-key-version.repository.js';
@@ -276,6 +277,7 @@ describe('Key rotation and Git sync (integration)', () => {
       app.get(GitProviderRegistry),
       app.get(TenantKeyVersionRepository),
       app.get(MetricsService),
+      app.get(TemplatesRepository),
     );
   }
 
@@ -416,7 +418,6 @@ describe('Key rotation and Git sync (integration)', () => {
         apiBaseUrl: fakeGitHub.url,
         branch: 'main',
         basePath: 'clusters/prod',
-        fileExtension: 'yaml',
         accessToken: fakeGitHub.token,
       })
       .expect(201);
@@ -425,7 +426,6 @@ describe('Key rotation and Git sync (integration)', () => {
       provider: 'GITHUB',
       branch: 'main',
       basePath: 'clusters/prod',
-      fileExtension: 'yaml',
       syncMode: 'DIRECT_COMMIT',
       deletionPolicy: 'TOMBSTONE',
       status: 'ACTIVE',
@@ -684,7 +684,7 @@ describe('Key rotation and Git sync (integration)', () => {
         .set('Authorization', `Bearer ${token}`)
         .expect(200);
       expect(beforeGit.body).toMatchObject({ status: 'COMPLETED' });
-      expect(beforeGit.body.gitProjection).toMatchObject({ pending: 1, completed: 0 });
+      expect(beforeGit.body.gitProjection).toMatchObject({ pending: 2, completed: 0 });
 
       await gitWorker.processOnce();
 
@@ -742,7 +742,7 @@ describe('Key rotation and Git sync (integration)', () => {
       expect(afterRetry.body.gitProjection).toMatchObject({
         pending: 0,
         processing: 0,
-        completed: 1,
+        completed: 2,
         dead: 0,
       });
 
@@ -768,6 +768,120 @@ describe('Key rotation and Git sync (integration)', () => {
         .expect(200);
     } finally {
       fakeGitHub.failPutPaths.delete(groupPath);
+    }
+  });
+
+  it('waits for the tenant projection before publishing rewrapped groups', async () => {
+    const fixture = await createTenantFixture('issue4', destinationId);
+    const gitWorker = app.get(GitSyncWorkerService);
+    const rotationWorker = app.get(RotationWorkerService);
+    await drainGitWorker(gitWorker);
+
+    const tenantPath = `clusters/prod/tenants/${fixture.tenantId}/tenant.yaml`;
+    const groupPath = `clusters/prod/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    const initialTenantDoc = parseYaml(fakeGitHub.files.get(tenantPath)!.content) as any;
+    const initialGroupDoc = parseYaml(fakeGitHub.files.get(groupPath)!.content) as any;
+    expect(initialGroupDoc.encryption.kekVersion).toBe(1);
+
+    fakeGitHub.failPutPaths.add(tenantPath);
+    try {
+      const rotated = await api()
+        .post(`/api/v1/tenants/${fixture.tenantId}/keys/rotate`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('Idempotency-Key', 'phase34-issue4-rotate')
+        .send({ reason: 'issue4', autoRewrap: true })
+        .expect(201);
+      const jobId = rotated.body.rewrapJobId as string;
+      expect(rotated.body).toMatchObject({
+        previousActiveVersion: 1,
+        newActiveVersion: 2,
+        rewrapRequired: true,
+      });
+
+      await rotationWorker.processOnce();
+
+      const beforeGit = await api()
+        .get(`/api/v1/tenants/${fixture.tenantId}/rewrap/${jobId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(beforeGit.body).toMatchObject({ status: 'COMPLETED' });
+      expect(beforeGit.body.gitProjection).toMatchObject({ pending: 2, completed: 0 });
+
+      await gitWorker.processOnce();
+
+      const afterTenantFailure = await api()
+        .get(`/api/v1/tenants/${fixture.tenantId}/rewrap/${jobId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(afterTenantFailure.body.gitProjection).toMatchObject({
+        pending: 2,
+        processing: 0,
+        dead: 0,
+      });
+
+      const pendingTenantDoc = parseYaml(fakeGitHub.files.get(tenantPath)!.content) as any;
+      const pendingGroupDoc = parseYaml(fakeGitHub.files.get(groupPath)!.content) as any;
+      expect(pendingTenantDoc).toEqual(initialTenantDoc);
+      expect(pendingGroupDoc).toEqual(initialGroupDoc);
+
+      await api()
+        .post('/api/v1/render/kubernetes-secret')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ tenant: pendingTenantDoc, secretGroup: pendingGroupDoc })
+        .expect(200);
+
+      const blocked = await api()
+        .post(`/api/v1/tenants/${fixture.tenantId}/keys/1/retire`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ confirm: true })
+        .expect(409);
+      expect(blocked.body).toMatchObject({
+        code: 'GIT_PROJECTION_PENDING',
+        gitProjection: { pending: 2 },
+      });
+
+      fakeGitHub.failPutPaths.delete(tenantPath);
+      await migrationDataSource.query(
+        `UPDATE outbox_events
+            SET available_at = now()
+          WHERE tenant_id = $1
+            AND status = 'PENDING'`,
+        [fixture.tenantId],
+      );
+      await drainGitWorker(gitWorker);
+
+      const afterRecovery = await api()
+        .get(`/api/v1/tenants/${fixture.tenantId}/rewrap/${jobId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(afterRecovery.body.gitProjection).toMatchObject({
+        pending: 0,
+        processing: 0,
+        completed: 2,
+        dead: 0,
+      });
+
+      const recoveredTenantDoc = parseYaml(fakeGitHub.files.get(tenantPath)!.content) as any;
+      const recoveredGroupDoc = parseYaml(fakeGitHub.files.get(groupPath)!.content) as any;
+      expect(
+        recoveredTenantDoc.encryption.keyVersions.some((key: { version: number }) => key.version === 2),
+      ).toBe(true);
+      expect(recoveredGroupDoc.encryption.kekVersion).toBe(2);
+
+      await api()
+        .post('/api/v1/render/kubernetes-secret')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ tenant: recoveredTenantDoc, secretGroup: recoveredGroupDoc })
+        .expect(200);
+
+      const retired = await api()
+        .post(`/api/v1/tenants/${fixture.tenantId}/keys/1/retire`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ confirm: true })
+        .expect(200);
+      expect(retired.body.status).toBe('DISABLED');
+    } finally {
+      fakeGitHub.failPutPaths.delete(tenantPath);
     }
   });
 
@@ -824,7 +938,7 @@ describe('Key rotation and Git sync (integration)', () => {
       succeeded: 1,
       failed: 0,
       skipped: 0,
-      gitProjection: { pending: 0, processing: 0, completed: 0, dead: 0 },
+      gitProjection: { pending: 1, processing: 0, completed: 0, dead: 0 },
     });
 
     const after: typeof before = await migrationDataSource.query(

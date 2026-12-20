@@ -13,4 +13,5 @@ export * from './render.types.js';
 export * from './rotation.types.js';
 export * from './secret-groups.types.js';
 export * from './tenants.types.js';
+export * from './templates.types.js';
 export * from './validation.types.js';

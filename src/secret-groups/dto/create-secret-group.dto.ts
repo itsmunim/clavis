@@ -1,5 +1,7 @@
 import {
   IsArray,
+  IsBoolean,
+  IsIn,
   IsObject,
   IsOptional,
   IsString,
@@ -30,4 +32,22 @@ export class CreateSecretGroupDto {
   @IsOptional()
   @IsString()
   syncLocation?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  fileName?: string;
+
+  @IsOptional()
+  @IsIn(['json', 'yaml'])
+  syncFileExtension?: 'json' | 'yaml';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  outputTemplate?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  skipTemplating?: boolean;
 }

@@ -13,6 +13,7 @@ export type Scope =
   | 'tenant-key:rewrap'
   | 'tenant-key:retire'
   | 'git-destination:manage'
+  | 'template:manage'
   | 'audit:read';
 
 export interface AuthPrincipal {

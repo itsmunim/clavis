@@ -43,6 +43,10 @@ export interface SecretGroupResponse {
   wrappingKeyId: string | null;
   kekVersion: number;
   syncLocation: string | null;
+  fileName: string | null;
+  syncFileExtension: 'json' | 'yaml';
+  outputTemplate: string | null;
+  skipTemplating: boolean;
   metadata: Record<string, unknown>;
   tags: string[];
   createdAt: string;

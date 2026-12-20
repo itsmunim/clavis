@@ -1,10 +1,13 @@
-import { DEFAULT_SECRET_GROUP_SYNC_LOCATION, renderSyncLocation } from '../../common/validation/sync-location.js';
+import {
+  DEFAULT_SECRET_GROUP_SYNC_LOCATION,
+  renderSyncLocation,
+} from '../../common/validation/sync-location.js';
 import type { ProjectionTenant } from '../../types/index.js';
 import { GitSyncError } from '../git-sync.error.js';
 
 const BASE_PATH_PATTERN = /^[A-Za-z0-9._/-]+$/;
 const MAX_BASE_PATH_LENGTH = 512;
-const TENANT_DOCUMENT_NAME = 'tenant';
+const DEFAULT_TENANT_DOCUMENT_NAME = 'tenant';
 
 export function normalizeBasePath(value: unknown): string {
   if (value === undefined || value === null || value === '') {
@@ -21,7 +24,12 @@ export function normalizeBasePath(value: unknown): string {
   if (/[\u0000-\u001f\u007f\\]/.test(trimmed)) {
     throw new GitSyncError('INVALID_BASE_PATH', 'Base path contains invalid characters');
   }
-  if (trimmed.startsWith('/') || trimmed.endsWith('/') || trimmed.includes('//') || !BASE_PATH_PATTERN.test(trimmed)) {
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/') ||
+    trimmed.includes('//') ||
+    !BASE_PATH_PATTERN.test(trimmed)
+  ) {
     throw new GitSyncError('INVALID_BASE_PATH', 'Base path must be a normalized relative path');
   }
   for (const segment of trimmed.split('/')) {
@@ -58,7 +66,10 @@ function tenantDirectory(input: {
   tenant: ProjectionTenant;
 }): string {
   const basePath = normalizeBasePath(input.basePath);
-  const tenantPath = renderPath(input.tenant.syncLocation, { tenant: input.tenant });
+  const tenantPath = renderPath(
+    input.tenant.syncLocation ?? 'tenants/{{tenant.id}}',
+    { tenant: input.tenant },
+  );
   return assertSafePath(joinPath(basePath, tenantPath));
 }
 
@@ -68,7 +79,8 @@ export function buildTenantProjectionPath(input: {
   tenant: ProjectionTenant;
 }): string {
   const directory = tenantDirectory(input);
-  return `${directory}/${TENANT_DOCUMENT_NAME}.${input.fileExtension}`;
+  const fileName = input.tenant.fileName ?? DEFAULT_TENANT_DOCUMENT_NAME;
+  return `${directory}/${fileName}.${input.fileExtension}`;
 }
 
 export function buildProjectionPath(input: {
@@ -80,6 +92,7 @@ export function buildProjectionPath(input: {
     name: string;
     metadata: Record<string, unknown>;
     syncLocation: string | null;
+    fileName: string | null;
   };
 }): string {
   const directory = tenantDirectory(input);
@@ -93,5 +106,6 @@ export function buildProjectionPath(input: {
     },
   });
   const path = assertSafePath(joinPath(directory, relative));
-  return `${path}.${input.fileExtension}`;
+  const fileName = input.secretGroup.fileName;
+  return fileName ? `${path}/${fileName}.${input.fileExtension}` : `${path}.${input.fileExtension}`;
 }

@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import type {
   EncryptedSecretGroupConfig,
@@ -5,7 +6,7 @@ import type {
   TombstoneDocument,
 } from '../types/index.js';
 import { GitSyncError } from './git-sync.error.js';
-import { renderTemplate } from './template/template-engine.js';
+import { renderHandlebarsTemplateString } from '../templates/handlebars-renderer.js';
 
 export function buildTombstoneDocument(input: {
   tenantId: string;
@@ -35,11 +36,11 @@ export function buildTombstoneDocument(input: {
 
 export function renderGitDocument(input: {
   document: EncryptedSecretGroupConfig | EncryptedTenantConfig | TombstoneDocument;
-  outputTemplate: string | null;
+  outputTemplateContent: string | null;
   fileExtension: 'json' | 'yaml';
 }): string {
-  const { document, outputTemplate, fileExtension } = input;
-  if (!outputTemplate) {
+  const { document, outputTemplateContent, fileExtension } = input;
+  if (!outputTemplateContent) {
     return fileExtension === 'json'
       ? `${JSON.stringify(document, null, 2)}\n`
       : stringifyYaml(document);
@@ -53,9 +54,19 @@ export function renderGitDocument(input: {
     metadata: document.metadata,
     ...(encryption ? { encryption, data: encryption.ciphertext } : {}),
   };
-  const rendered = renderTemplate(outputTemplate, context);
-  validateRenderedDocument(rendered, fileExtension);
-  return rendered.endsWith('\n') ? rendered : `${rendered}\n`;
+  try {
+    const rendered = renderHandlebarsTemplateString(outputTemplateContent, context);
+    validateRenderedDocument(rendered, fileExtension);
+    return rendered.endsWith('\n') ? rendered : `${rendered}\n`;
+  } catch (error) {
+    if (error instanceof GitSyncError) {
+      throw error;
+    }
+    if (error instanceof BadRequestException) {
+      throw new GitSyncError('TEMPLATE_RENDER_FAILED', error.message);
+    }
+    throw error;
+  }
 }
 
 function validateRenderedDocument(content: string, fileExtension: 'json' | 'yaml'): void {

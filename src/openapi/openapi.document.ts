@@ -65,6 +65,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
     },
     servers: [{ url: '/', description: 'Current Clavis deployment' }],
     tags: [
+      { name: 'Templates' },
       { name: 'Tenants' },
       { name: 'Secret groups' },
       { name: 'Rendering' },
@@ -121,6 +122,25 @@ export function buildOpenApiDocument(): OpenAPIObject {
               description: 'Directory for this tenant inside the Git destination. Defaults to tenants/{{tenant.id}}.',
               example: 'tenants/{{tenant.id}}',
             },
+            fileName: {
+              type: 'string',
+              maxLength: 128,
+              description: 'Optional projection file name without an extension. Defaults to tenant.',
+            },
+            syncFileExtension: {
+              type: 'string',
+              enum: ['json', 'yaml'],
+              default: 'yaml',
+            },
+            outputTemplate: {
+              type: 'string',
+              maxLength: 255,
+              description: 'Registered template name referenced by this tenant.',
+            },
+            skipTemplating: {
+              type: 'boolean',
+              default: false,
+            },
             gitDestinationId: {
               type: 'string',
               format: 'uuid',
@@ -134,6 +154,15 @@ export function buildOpenApiDocument(): OpenAPIObject {
             name: { type: 'string' },
             metadata: { type: 'object', additionalProperties: true },
             syncLocation: { type: 'string' },
+            fileName: { type: 'string', maxLength: 128, nullable: true },
+            syncFileExtension: { type: 'string', enum: ['json', 'yaml'] },
+            outputTemplate: {
+              type: 'string',
+              maxLength: 255,
+              nullable: true,
+              description: 'Registered template name; null clears the reference.',
+            },
+            skipTemplating: { type: 'boolean' },
             gitDestinationId: {
               type: 'string',
               format: 'uuid',
@@ -151,6 +180,10 @@ export function buildOpenApiDocument(): OpenAPIObject {
             status: { type: 'string', enum: ['ACTIVE', 'SUSPENDED', 'DELETING', 'DELETED'] },
             activeKekVersion: { type: 'integer' },
             syncLocation: { type: 'string' },
+            fileName: { type: 'string', nullable: true },
+            syncFileExtension: { type: 'string', enum: ['json', 'yaml'] },
+            outputTemplate: { type: 'string', nullable: true },
+            skipTemplating: { type: 'boolean' },
             gitDestinationId: { type: 'string', format: 'uuid', nullable: true },
             metadata: { type: 'object', additionalProperties: true },
             createdAt: { type: 'string', format: 'date-time' },
@@ -175,6 +208,25 @@ export function buildOpenApiDocument(): OpenAPIObject {
               description: 'Path for this secret group, relative to the tenant directory. Defaults to secret-groups/{{secretGroup.id}}.',
               example: 'secret-groups/{{secretGroup.id}}',
             },
+            fileName: {
+              type: 'string',
+              maxLength: 128,
+              description: 'Optional projection file name without an extension. Defaults to the secret-group ID.',
+            },
+            syncFileExtension: {
+              type: 'string',
+              enum: ['json', 'yaml'],
+              default: 'yaml',
+            },
+            outputTemplate: {
+              type: 'string',
+              maxLength: 255,
+              description: 'Registered template name referenced by this secret group.',
+            },
+            skipTemplating: {
+              type: 'boolean',
+              default: false,
+            },
           },
         },
         SecretGroupReplacePayload: {
@@ -190,6 +242,15 @@ export function buildOpenApiDocument(): OpenAPIObject {
             metadata: { type: 'object', additionalProperties: true },
             tags: { type: 'array', items: { type: 'string' } },
             syncLocation: { type: 'string' },
+            fileName: { type: 'string', maxLength: 128, nullable: true },
+            syncFileExtension: { type: 'string', enum: ['json', 'yaml'] },
+            outputTemplate: {
+              type: 'string',
+              maxLength: 255,
+              nullable: true,
+              description: 'Registered template name; null clears the reference.',
+            },
+            skipTemplating: { type: 'boolean' },
           },
         },
         SecretGroupUpdateMetadata: {
@@ -199,6 +260,15 @@ export function buildOpenApiDocument(): OpenAPIObject {
             metadata: { type: 'object', additionalProperties: true },
             tags: { type: 'array', items: { type: 'string' } },
             syncLocation: { type: 'string' },
+            fileName: { type: 'string', maxLength: 128, nullable: true },
+            syncFileExtension: { type: 'string', enum: ['json', 'yaml'] },
+            outputTemplate: {
+              type: 'string',
+              maxLength: 255,
+              nullable: true,
+              description: 'Registered template name; null clears the reference.',
+            },
+            skipTemplating: { type: 'boolean' },
           },
         },
         SecretGroup: {
@@ -214,6 +284,10 @@ export function buildOpenApiDocument(): OpenAPIObject {
             rowVersion: { type: 'integer' },
             kekVersion: { type: 'integer' },
             syncLocation: { type: 'string', nullable: true },
+            fileName: { type: 'string', nullable: true },
+            syncFileExtension: { type: 'string', enum: ['json', 'yaml'] },
+            outputTemplate: { type: 'string', nullable: true },
+            skipTemplating: { type: 'boolean' },
             metadata: { type: 'object', additionalProperties: true },
             tags: { type: 'array', items: { type: 'string' } },
             createdAt: { type: 'string', format: 'date-time' },
@@ -275,6 +349,12 @@ export function buildOpenApiDocument(): OpenAPIObject {
             name: { type: 'string' },
             namespace: { type: 'string', default: 'default' },
             type: { type: 'string', default: 'Opaque' },
+            outputTemplate: {
+              type: 'string',
+              maxLength: 16384,
+              description:
+                'Optional JSON/YAML template. Available fields include metadata.name, metadata.namespace, data.<key>, plaintext.<key>, tenant.<field>, and secretGroup.<field>.',
+            },
             format: { type: 'string', enum: ['json', 'yaml'], default: 'json' },
           },
         },
@@ -309,8 +389,6 @@ export function buildOpenApiDocument(): OpenAPIObject {
             apiBaseUrl: { type: 'string', nullable: true, example: 'https://gitlab.com/api/v4' },
             branch: { type: 'string', default: 'main' },
             basePath: { type: 'string', default: '', example: 'clusters/prod' },
-            fileExtension: { type: 'string', enum: ['json', 'yaml'], default: 'yaml' },
-            outputTemplate: { type: 'string', nullable: true },
             accessToken: { type: 'string', description: 'Stored encrypted; never returned.' },
             syncMode: { type: 'string', enum: ['DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST'], default: 'DIRECT_COMMIT' },
             deletionPolicy: { type: 'string', enum: ['DELETE', 'TOMBSTONE'], default: 'TOMBSTONE' },
@@ -326,8 +404,6 @@ export function buildOpenApiDocument(): OpenAPIObject {
             apiBaseUrl: { type: 'string', nullable: true },
             branch: { type: 'string' },
             basePath: { type: 'string' },
-            fileExtension: { type: 'string', enum: ['json', 'yaml'] },
-            outputTemplate: { type: 'string', nullable: true },
             accessToken: { type: 'string' },
             syncMode: { type: 'string', enum: ['DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST'] },
             deletionPolicy: { type: 'string', enum: ['DELETE', 'TOMBSTONE'] },
@@ -346,8 +422,6 @@ export function buildOpenApiDocument(): OpenAPIObject {
             apiBaseUrl: { type: 'string', nullable: true },
             branch: { type: 'string' },
             basePath: { type: 'string' },
-            fileExtension: { type: 'string', enum: ['json', 'yaml'] },
-            outputTemplate: { type: 'string', nullable: true },
             syncMode: { type: 'string' },
             deletionPolicy: { type: 'string' },
             status: { type: 'string', enum: ['ACTIVE', 'PAUSED', 'ERROR'] },
@@ -357,6 +431,69 @@ export function buildOpenApiDocument(): OpenAPIObject {
             credentialConfigured: { type: 'boolean' },
             createdAt: { type: 'string', format: 'date-time' },
             updatedAt: { type: 'string', format: 'date-time' },
+          },
+        },
+        TemplateCreate: {
+          type: 'object',
+          required: ['name', 'content'],
+          properties: {
+            name: {
+              type: 'string',
+              maxLength: 255,
+              description: 'Immutable template name used by tenants and secret groups.',
+              example: 'tenant-k8s',
+            },
+            engine: {
+              type: 'string',
+              enum: ['handlebars'],
+              default: 'handlebars',
+            },
+            content: {
+              type: 'string',
+              maxLength: 65536,
+              description: 'Handlebars template in JSON. Substituted output must also be valid JSON.',
+            },
+            description: { type: 'string', maxLength: 1024, nullable: true },
+          },
+        },
+        TemplateUpdate: {
+          type: 'object',
+          properties: {
+            content: {
+              type: 'string',
+              maxLength: 65536,
+              description: 'Handlebars template in JSON. Substituted output must also be valid JSON.',
+            },
+            description: { type: 'string', maxLength: 1024, nullable: true },
+          },
+        },
+        Template: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            name: { type: 'string' },
+            engine: { type: 'string', enum: ['handlebars'] },
+            content: { type: 'string' },
+            description: { type: 'string', nullable: true },
+            version: { type: 'integer' },
+            createdAt: { type: 'string', format: 'date-time' },
+            updatedAt: { type: 'string', format: 'date-time' },
+            createdBy: { type: 'string', nullable: true },
+            updatedBy: { type: 'string', nullable: true },
+          },
+        },
+        TemplateList: {
+          type: 'object',
+          properties: {
+            items: { type: 'array', items: { $ref: '#/components/schemas/Template' } },
+            pagination: {
+              type: 'object',
+              properties: {
+                limit: { type: 'integer' },
+                offset: { type: 'integer' },
+                total: { type: 'integer' },
+              },
+            },
           },
         },
       },
@@ -397,6 +534,107 @@ export function buildOpenApiDocument(): OpenAPIObject {
           responses: { '200': { description: 'Prometheus exposition text' } },
         },
       },
+      '/api/v1/templates': {
+        post: {
+          tags: ['Templates'],
+          summary: 'Create a named Handlebars JSON template',
+          requestBody: jsonBody({ $ref: '#/components/schemas/TemplateCreate' }, {
+            name: 'tenant-k8s',
+            engine: 'handlebars',
+            content: '{"kind":"Secret","metadata":{"name":"{{metadata.name}}"}}',
+            description: 'Custom encrypted projection',
+          }),
+          responses: {
+            '201': jsonResponse('Template created', { $ref: '#/components/schemas/Template' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
+          },
+        },
+        get: {
+          tags: ['Templates'],
+          summary: 'List templates',
+          parameters: [
+            {
+              name: 'limit',
+              in: 'query',
+              schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              schema: { type: 'integer', minimum: 0, default: 0 },
+            },
+          ],
+          responses: {
+            '200': jsonResponse('Templates', { $ref: '#/components/schemas/TemplateList' }),
+            '401': errorResponse,
+            '403': errorResponse,
+          },
+        },
+      },
+      '/api/v1/templates/{name}': {
+        get: {
+          tags: ['Templates'],
+          summary: 'Get a template by name',
+          parameters: [
+            {
+              name: 'name',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', maxLength: 255 },
+            },
+          ],
+          responses: {
+            '200': jsonResponse('Template', { $ref: '#/components/schemas/Template' }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+        patch: {
+          tags: ['Templates'],
+          summary: 'Update a template and enqueue reprojections',
+          parameters: [
+            {
+              name: 'name',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', maxLength: 255 },
+            },
+          ],
+          requestBody: jsonBody({ $ref: '#/components/schemas/TemplateUpdate' }, {
+            content: '{"kind":"Secret","metadata":{"name":"{{metadata.name}}"}}',
+          }),
+          responses: {
+            '200': jsonResponse('Updated template', { $ref: '#/components/schemas/Template' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+        delete: {
+          tags: ['Templates'],
+          summary: 'Delete an unreferenced template',
+          parameters: [
+            {
+              name: 'name',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', maxLength: 255 },
+            },
+          ],
+          responses: {
+            '204': { description: 'Deleted' },
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '409': errorResponse,
+          },
+        },
+      },
       '/api/v1/tenants': {
         post: {
           tags: ['Tenants'],
@@ -419,7 +657,16 @@ export function buildOpenApiDocument(): OpenAPIObject {
         get: {
           tags: ['Tenants'],
           summary: 'Get tenant metadata',
-          parameters: [{ $ref: '#/components/parameters/TenantId' }],
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            {
+              name: 'skipTemplating',
+              in: 'query',
+              required: false,
+              schema: { type: 'boolean' },
+              description: 'Runtime-only override. Returns the canonical response when true.',
+            },
+          ],
           responses: {
             '200': jsonResponse('Tenant', { $ref: '#/components/schemas/Tenant' }),
             '401': errorResponse,
@@ -486,6 +733,13 @@ export function buildOpenApiDocument(): OpenAPIObject {
           parameters: [
             { $ref: '#/components/parameters/TenantId' },
             { $ref: '#/components/parameters/SecretGroupId' },
+            {
+              name: 'skipTemplating',
+              in: 'query',
+              required: false,
+              schema: { type: 'boolean' },
+              description: 'Runtime-only override. Returns the canonical response when true.',
+            },
           ],
           responses: {
             '200': jsonResponse('Secret group', { $ref: '#/components/schemas/SecretGroup' }),
@@ -789,7 +1043,6 @@ export function buildOpenApiDocument(): OpenAPIObject {
             repositoryName: 'clavis-config',
             branch: 'main',
             basePath: 'clusters/prod',
-            fileExtension: 'yaml',
             accessToken: 'glpat-...',
           }),
           responses: {
@@ -943,7 +1196,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
       '/api/v1/git-destinations/{destinationId}/sync': {
         post: {
           tags: ['Git destinations'],
-          summary: 'Queue a manual sync for linked tenants',
+          summary: 'Queue a manual sync for linked tenant active and deleted groups',
           parameters: [{ $ref: '#/components/parameters/DestinationId' }],
           responses: {
             '202': jsonResponse('Sync queued', {

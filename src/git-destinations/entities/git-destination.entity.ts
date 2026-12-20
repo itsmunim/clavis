@@ -9,7 +9,6 @@ import {
 import type {
   GitDeletionPolicy,
   GitDestinationStatus,
-  GitFileExtension,
   GitProviderName,
   GitSyncMode,
 } from '../../types/index.js';
@@ -21,10 +20,6 @@ import type {
 )
 @Index('git_destinations_created_idx', ['createdAt'])
 @Check('git_destinations_provider_check', "provider IN ('GITHUB', 'GITLAB')")
-@Check(
-  'git_destinations_file_extension_check',
-  "file_extension IN ('json', 'yaml')",
-)
 @Check(
   'git_destinations_sync_mode_check',
   "sync_mode IN ('DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST')",
@@ -64,12 +59,6 @@ export class GitDestinationEntity {
 
   @Column({ type: 'text', name: 'base_path', default: '' })
   basePath!: string;
-
-  @Column({ type: 'text', name: 'file_extension', default: 'yaml' })
-  fileExtension!: GitFileExtension;
-
-  @Column({ type: 'text', name: 'output_template', nullable: true })
-  outputTemplate!: string | null;
 
   @Column({ type: 'bytea', name: 'credential_ciphertext' })
   credentialCiphertext!: Buffer;

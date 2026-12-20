@@ -1,6 +1,5 @@
 import type {
   GitDeletionPolicy,
-  GitFileExtension,
   GitProviderName,
   GitSyncMode,
 } from './git-destinations.types.js';
@@ -14,8 +13,6 @@ export interface GitDestinationRuntimeConfig {
   apiBaseUrl: string | null;
   branch: string;
   basePath: string;
-  fileExtension: GitFileExtension;
-  outputTemplate: string | null;
   syncMode: GitSyncMode;
   deletionPolicy: GitDeletionPolicy;
   credential: string;
@@ -93,7 +90,8 @@ export interface ProjectionTenant {
   id: string;
   name: string;
   metadata: Record<string, unknown>;
-  syncLocation: string;
+  syncLocation: string | null;
+  fileName: string | null;
 }
 
 export interface WriteGitFileInput {
@@ -128,7 +126,8 @@ export interface GitSyncTenantRow {
   id: string;
   name: string;
   metadata: Record<string, unknown>;
-  syncLocation: string;
+  syncLocation: string | null;
+  fileName: string | null;
   status: string;
 }
 

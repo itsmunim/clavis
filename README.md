@@ -32,6 +32,7 @@ changing the API.
 - [Configuration](#configuration)
 - [Authentication](#authentication)
 - [API](#api)
+  - [Templates](#templates)
   - [Git projection](#git-projection)
   - [Reverse rendering](#reverse-rendering)
   - [Key rotation](#key-rotation)
@@ -296,6 +297,7 @@ The complete `scopes` list supported by the JWT guard is:
 | `tenant-key:rewrap`           | Start and monitor asynchronous rewrap jobs        |
 | `tenant-key:retire`           | Retire an old KEK version                         |
 | `git-destination:manage`      | Create, update, test, and run Git destinations    |
+| `template:manage`             | Create, update, and delete reusable templates     |
 | `audit:read`                  | Reserved for audit-event read access              |
 
 Use `tenants: ["*"]` for every tenant, or list specific tenant UUIDs to
@@ -336,9 +338,37 @@ POST   /git-destinations/:destinationId/preview
 POST   /git-destinations/:destinationId/dry-run
 POST   /git-destinations/:destinationId/sync
 GET    /git-destinations/:destinationId/sync-status
+
+POST   /templates
+GET    /templates
+GET    /templates/:name
+PATCH  /templates/:name
+DELETE /templates/:name
 ```
 
 The full request/response schema is available in Swagger at `/docs`.
+
+### Templates
+
+Templates are reusable Handlebars JSON definitions. Template content must parse
+as JSON, and substituted output must also parse as JSON. The API then serializes
+the result as JSON or YAML according to the tenant/group `syncFileExtension`.
+
+```sh
+curl -fsS "$BASE_URL/api/v1/templates" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{
+    "name": "tenant-k8s",
+    "content": "{\"kind\":\"Secret\",\"metadata\":{\"name\":\"{{metadata.name}}\"}}"
+  }'
+```
+
+Reference a template with `outputTemplate: "tenant-k8s"` on a tenant or secret
+group. Set `skipTemplating: true` to use the canonical encrypted response.
+`GET /tenants/:tenantId?skipTemplating=true` and
+`GET .../secret-groups/:secretGroupId?skipTemplating=true` override this for one
+request only.
 
 ### Git projection
 
@@ -357,6 +387,13 @@ it. The tenant owns a `syncLocation` directory; each secret group owns a
 Defaults:
 
 ```text
+<basePath>/<tenant.syncLocation>/<tenant.fileName or tenant>.<tenant.syncFileExtension>
+<basePath>/<tenant.syncLocation>/<secretGroup.syncLocation>[/<secretGroup.fileName>].<secretGroup.syncFileExtension>
+```
+
+Defaults:
+
+```text
 clusters/prod/tenants/<tenantId>/tenant.yaml
 clusters/prod/tenants/<tenantId>/secret-groups/<secretGroupId>.yaml
 ```
@@ -370,6 +407,13 @@ Git sync uses the PostgreSQL outbox. The worker coalesces superseded events,
 reads the latest database state, compares remote content before writing, retries
 transient provider errors with backoff, and projects deletions as tombstones by
 default.
+
+Register reusable Handlebars JSON templates with `POST /api/v1/templates`. Set
+`outputTemplate` on a tenant or secret group to use a named template. Templates
+are JSON with Handlebars substitutions and are rendered as JSON or YAML based on
+`syncFileExtension`. Set `skipTemplating=true` on a tenant/group to use the
+canonical encrypted format. Use `GET ...?skipTemplating=true` as a runtime-only
+override to inspect the canonical response.
 
 ### Reverse rendering
 
@@ -393,6 +437,26 @@ decrypts with `PLATFORM_ROOT_KEY_FILE`. It does not use the database. For a
 DB-less sidecar that serves only this endpoint, use
 `RUNTIME_PROFILE=decrypt-only`.
 
+Optionally pass `outputTemplate` to customize the JSON/YAML manifest. The
+template uses the same scalar substitution as Git projections and exposes
+`metadata.name`, `metadata.namespace`, `type`, `data.<key>` (base64),
+`plaintext.<key>`, `tenant.<field>`, and `secretGroup.<field>`. The rendered
+result must parse as a JSON or YAML object. For example:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{metadata.name}}
+  namespace: {{metadata.namespace}}
+  labels:
+    app: {{tenant.name}}
+type: {{type}}
+data:
+  username: {{data.username}}
+  password: {{data.password}}
+```
+
 ### Key rotation
 
 ```text
@@ -409,8 +473,9 @@ soft-deleted secret groups are rewrapped without changing their deletion state
 or republishing an active Git document. Retirement requires `{"confirm":true}`
 and is blocked while any secret group still references the version, including
 retained deleted rows, or while unfinished Git outbox events remain for secret
-groups. Rewrap job responses include `gitProjection` counts so database
-completion can be distinguished from successful Git delivery.
+groups or tenant key rotations. Rewrap job responses include `gitProjection`
+counts so database completion can be distinguished from successful Git
+delivery.
 
 ## Architecture
 
@@ -448,9 +513,15 @@ Clavis ships as one image with three runtime roles:
    `OUTBOX_MAX_ATTEMPTS`, after which the event becomes `DEAD`. Destination
    failures set `status=ERROR` and record `lastErrorCode`.
 
+Rewrap-generated secret-group events depend on the tenant key-rotation event.
+The Git worker does not publish rewrapped group documents until the tenant
+document containing both key versions has completed. Key retirement is also
+blocked while tenant key-rotation or secret-group Git projections are
+unfinished.
+
 Linking a tenant to a Git destination enqueues an initial backfill for the
-tenant document and all active secret groups. A manual `/sync` request enqueues
-the same set for tenants linked to that destination. Multiple workers can run
+tenant document and all active or retained deleted secret groups. A manual
+`/sync` request enqueues the same set for tenants linked to that destination. Multiple workers can run
 safely against the same database because batch claims use `SKIP LOCKED` and
 destination writes use advisory locks.
 

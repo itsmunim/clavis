@@ -66,9 +66,10 @@ export class SecretGroupsController {
   get(
     @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @Query('skipTemplating') skipTemplating: string | undefined,
     @CurrentPrincipal() principal: AuthPrincipal,
   ): Promise<SecretGroupResponse> {
-    return this.secretGroupsService.get(tenantId, secretGroupId, principal);
+    return this.secretGroupsService.get(tenantId, secretGroupId, principal, skipTemplating);
   }
 
   @Put(':secretGroupId')

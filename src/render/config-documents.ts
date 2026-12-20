@@ -136,7 +136,7 @@ export function toTenantConfigDocument(
       name: tenant.name,
       status: tenant.status,
       activeKekVersion: tenant.activeKekVersion,
-      syncLocation: tenant.syncLocation,
+      syncLocation: tenant.syncLocation ?? 'tenants/{{tenant.id}}',
       metadata: tenant.metadata,
       createdAt: tenant.createdAt.toISOString(),
       updatedAt: tenant.updatedAt.toISOString(),

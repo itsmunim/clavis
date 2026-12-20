@@ -13,6 +13,7 @@ import { GitDestinationsModule } from './git-destinations/git-destinations.modul
 import { GitSyncModule } from './git-sync/git-sync.module.js';
 import { SecretGroupsModule } from './secret-groups/secret-groups.module.js';
 import { TenantsModule } from './tenants/tenants.module.js';
+import { TemplatesModule } from './templates/templates.module.js';
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { TenantsModule } from './tenants/tenants.module.js';
     AuthModule,
     HealthModule.forRoot('full'),
     MetricsModule,
+    TemplatesModule,
     TenantsModule,
     SecretGroupsModule,
     RenderModule,

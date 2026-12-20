@@ -6,9 +6,11 @@ import { KeyRotationJobEntity } from '../key-management/entities/key-rotation-jo
 import { TenantKeyVersionEntity } from '../key-management/entities/tenant-key-version.entity.js';
 import { OutboxEventEntity } from '../outbox/entities/outbox-event.entity.js';
 import { SecretGroupEntity } from '../secret-groups/entities/secret-group.entity.js';
+import { TemplateEntity } from '../templates/entities/template.entity.js';
 import { TenantEntity } from '../tenants/entities/tenant.entity.js';
 
 export const databaseEntities = [
+  TemplateEntity,
   TenantEntity,
   TenantKeyVersionEntity,
   SecretGroupEntity,

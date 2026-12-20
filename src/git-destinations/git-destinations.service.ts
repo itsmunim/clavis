@@ -33,6 +33,7 @@ import { GitCredentialCryptoService } from './git-credential-crypto.service.js';
 import { GitDestinationRepository } from './git-destination.repository.js';
 import { toGitDestinationResponse } from './git-destination.mapper.js';
 import { GitDestinationEntity } from './entities/git-destination.entity.js';
+import { TemplatesRepository } from '../templates/templates.repository.js';
 
 function hasControlChars(value: string, allowNewlines = false): boolean {
   return allowNewlines
@@ -129,16 +130,6 @@ function validateToken(value: unknown): string {
   return value;
 }
 
-function validateOutputTemplate(value: unknown): string | null {
-  if (value === undefined || value === null || value === '') {
-    return null;
-  }
-  if (typeof value !== 'string' || value.length > 16384) {
-    throw new BadRequestException('outputTemplate is invalid');
-  }
-  return value;
-}
-
 function validateBasePath(value: unknown): string {
   try {
     return normalizeBasePath(value);
@@ -169,6 +160,7 @@ export class GitDestinationsService {
     private readonly tenantAccess: TenantAccessService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly templates: TemplatesRepository,
   ) {}
 
   async create(
@@ -200,8 +192,6 @@ export class GitDestinationsService {
       apiBaseUrl: validateApiBaseUrl(dto.apiBaseUrl),
       branch: validateBranch(dto.branch ?? 'main'),
       basePath: validateBasePath(dto.basePath),
-      fileExtension: dto.fileExtension ?? 'yaml',
-      outputTemplate: validateOutputTemplate(dto.outputTemplate),
       credentialCiphertext: credential.ciphertext,
       credentialNonce: credential.nonce,
       credentialAuthTag: credential.authTag,
@@ -304,14 +294,6 @@ export class GitDestinationsService {
     if (dto.basePath !== undefined) {
       updates.basePath = validateBasePath(dto.basePath);
       changedFields.push('basePath');
-    }
-    if (dto.fileExtension !== undefined) {
-      updates.fileExtension = dto.fileExtension;
-      changedFields.push('fileExtension');
-    }
-    if (dto.outputTemplate !== undefined) {
-      updates.outputTemplate = validateOutputTemplate(dto.outputTemplate);
-      changedFields.push('outputTemplate');
     }
     if (dto.syncMode !== undefined) {
       validateMode(existing.provider, dto.syncMode);
@@ -448,27 +430,32 @@ export class GitDestinationsService {
     try {
       const path = buildProjectionPath({
         basePath: destination.basePath,
-        fileExtension: destination.fileExtension,
+        fileExtension: group.syncFileExtension,
         tenant: {
           id: tenant.id,
           name: tenant.name,
           metadata: tenant.metadata ?? {},
           syncLocation: tenant.syncLocation,
+          fileName: tenant.fileName,
         },
         secretGroup: {
           id: group.id,
           name: group.name,
           metadata: group.metadata,
           syncLocation: group.syncLocation,
+          fileName: group.fileName,
         },
       });
       const document = toSecretGroupConfigDocument(group);
       const content = renderGitDocument({
         document,
-        outputTemplate: destination.outputTemplate,
-        fileExtension: destination.fileExtension,
+        outputTemplateContent:
+          group.skipTemplating || !group.outputTemplateName
+            ? null
+            : await this.templates.getTemplateContent(group.outputTemplateName),
+        fileExtension: group.syncFileExtension,
       });
-      return { path, format: destination.fileExtension, content };
+      return { path, format: group.syncFileExtension, content };
     } catch (error) {
       if (error instanceof GitSyncError) {
         throw new BadRequestException(`${error.code}: ${error.message}`);
@@ -591,7 +578,7 @@ export class GitDestinationsService {
     const groups = (await manager.query(
       `SELECT id, revision, payload_version
          FROM secret_groups
-        WHERE tenant_id = $1 AND status = 'ACTIVE'
+        WHERE tenant_id = $1 AND status IN ('ACTIVE', 'DELETED')
         ORDER BY id ASC`,
       [tenantId],
     )) as Array<{ id: string; revision: number; payload_version: number }>;
@@ -630,8 +617,6 @@ export class GitDestinationsService {
       apiBaseUrl: destination.apiBaseUrl,
       branch: destination.branch,
       basePath: destination.basePath,
-      fileExtension: destination.fileExtension,
-      outputTemplate: destination.outputTemplate,
       syncMode: destination.syncMode,
       deletionPolicy: destination.deletionPolicy as GitDeletionPolicy,
       credential,

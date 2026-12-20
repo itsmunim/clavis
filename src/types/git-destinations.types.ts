@@ -24,8 +24,6 @@ export interface GitDestinationResponse {
   apiBaseUrl: string | null;
   branch: string;
   basePath: string;
-  fileExtension: GitFileExtension;
-  outputTemplate: string | null;
   syncMode: GitSyncMode;
   deletionPolicy: GitDeletionPolicy;
   status: GitDestinationStatus;

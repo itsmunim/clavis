@@ -31,6 +31,7 @@ import {
   normalizeBasePath,
 } from './template/projection-path.js';
 import { MetricsService } from '../metrics/metrics.service.js';
+import { TemplatesRepository } from '../templates/templates.repository.js';
 
 function updateReturningRows<T>(result: unknown): T[] {
   const value = result as unknown[];
@@ -54,6 +55,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     private readonly providerRegistry: GitProviderRegistry,
     private readonly keyVersions: TenantKeyVersionRepository,
     private readonly metrics: MetricsService,
+    private readonly templates: TemplatesRepository,
   ) {}
 
   onModuleInit(): void {
@@ -94,12 +96,21 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     try {
       const claimedResult = await this.dataSource.query(
         `WITH next_events AS (
-           SELECT id FROM outbox_events
+           SELECT candidate.id FROM outbox_events candidate
             WHERE (
-              (status = 'PENDING' AND available_at <= now())
-              OR (status = 'PROCESSING' AND locked_until < now())
+              (candidate.status = 'PENDING' AND candidate.available_at <= now())
+              OR (candidate.status = 'PROCESSING' AND candidate.locked_until < now())
             )
-            ORDER BY created_at ASC, id ASC
+            AND (
+              candidate.depends_on_event_id IS NULL
+              OR EXISTS (
+                SELECT 1
+                  FROM outbox_events dependency
+                 WHERE dependency.id = candidate.depends_on_event_id
+                   AND dependency.status = 'COMPLETED'
+              )
+            )
+            ORDER BY candidate.created_at ASC, candidate.id ASC
             LIMIT $1
             FOR UPDATE SKIP LOCKED
          )
@@ -213,13 +224,14 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     }
 
     const tenantRows = (await this.dataSource.query(
-      `SELECT id, name, metadata, sync_location, status FROM tenants WHERE id = $1`,
+      `SELECT id, name, metadata, sync_location, file_name, status FROM tenants WHERE id = $1`,
       [tenantId],
     )) as Array<{
       id: string;
       name: string;
       metadata: Record<string, unknown>;
-      sync_location: string;
+      sync_location: string | null;
+      file_name: string | null;
       status: string;
     }>;
     const tenantRow = tenantRows[0];
@@ -232,6 +244,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
         name: tenantRow.name,
         metadata: tenantRow.metadata,
         syncLocation: tenantRow.sync_location,
+        fileName: tenantRow.file_name,
         status: tenantRow.status,
       },
       group,
@@ -318,18 +331,23 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     const provider = this.providerRegistry.get(destination.provider);
     const path = buildTenantProjectionPath({
       basePath: normalizeBasePath(destination.basePath),
-      fileExtension: destination.fileExtension,
+      fileExtension: tenant.syncFileExtension,
       tenant: {
         id: tenant.id,
         name: tenant.name,
         metadata: tenant.metadata ?? {},
         syncLocation: tenant.syncLocation,
+        fileName: tenant.fileName,
       },
     });
+    const outputTemplateContent =
+      tenant.skipTemplating || !tenant.outputTemplateName
+        ? null
+        : await this.templates.getTemplateContent(tenant.outputTemplateName);
     const content = renderGitDocument({
       document: toTenantConfigDocument(tenant, keyVersions),
-      outputTemplate: null,
-      fileExtension: destination.fileExtension,
+      outputTemplateContent,
+      fileExtension: tenant.syncFileExtension,
     });
     return writeGitFileWithRetry({
       provider,
@@ -350,26 +368,32 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     const basePath = normalizeBasePath(destination.basePath);
     const path = buildProjectionPath({
       basePath,
-      fileExtension: destination.fileExtension,
+      fileExtension: group.syncFileExtension,
       tenant: {
         id: tenant.id,
         name: tenant.name,
         metadata: tenant.metadata ?? {},
         syncLocation: tenant.syncLocation,
+        fileName: tenant.fileName,
       },
       secretGroup: {
         id: group.id,
         name: group.name,
         metadata: group.metadata ?? {},
         syncLocation: group.syncLocation,
+        fileName: group.fileName,
       },
     });
 
     if (group.status === 'ACTIVE') {
+      const outputTemplateContent =
+        group.skipTemplating || !group.outputTemplateName
+          ? null
+          : await this.templates.getTemplateContent(group.outputTemplateName);
       const content = renderGitDocument({
         document: toSecretGroupConfigDocument(group),
-        outputTemplate: destination.outputTemplate,
-        fileExtension: destination.fileExtension,
+        outputTemplateContent,
+        fileExtension: group.syncFileExtension,
       });
       return writeGitFileWithRetry({
         provider,
@@ -398,8 +422,11 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
         revision: group.revision,
         deletedAt: group.updatedAt,
       }),
-      outputTemplate: destination.outputTemplate,
-      fileExtension: destination.fileExtension,
+      outputTemplateContent:
+        group.skipTemplating || !group.outputTemplateName
+          ? null
+          : await this.templates.getTemplateContent(group.outputTemplateName),
+      fileExtension: group.syncFileExtension,
     });
     return writeGitFileWithRetry({
       provider,

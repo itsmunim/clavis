@@ -33,8 +33,15 @@ describe('projection paths', () => {
       name: 'tenant',
       metadata: {},
       syncLocation: 'tenants/{{tenant.id}}',
+      fileName: null,
     },
-    secretGroup: { id: 'g1', name: 'group', metadata: {}, syncLocation: null },
+    secretGroup: {
+      id: 'g1',
+      name: 'group',
+      metadata: {},
+      syncLocation: null,
+      fileName: null,
+    },
   };
 
   it('builds safe relative paths under basePath', () => {

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   HttpStatus,
   Inject,
@@ -24,6 +25,7 @@ import {
 } from '../common/validation/sync-location.js';
 import {
   validateMetadata,
+  validateProjectionFileName,
   validateTenantName,
 } from '../common/validation/validation.js';
 import { hashRequest } from '../idempotency/request-hash.js';
@@ -36,6 +38,7 @@ import { UpdateTenantDto } from './dto/update-tenant.dto.js';
 import { TenantEntity } from './entities/tenant.entity.js';
 import { toTenantResponse } from './tenants.mapper.js';
 import { TenantsRepository } from './tenants.repository.js';
+import { TemplatesRepository } from '../templates/templates.repository.js';
 
 @Injectable()
 export class TenantsService {
@@ -47,6 +50,7 @@ export class TenantsService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly gitDestinations: GitDestinationsService,
+    private readonly templates: TemplatesRepository,
     @Inject(KEY_ENCRYPTION_PROVIDER)
     private readonly keyProvider: KeyEncryptionProvider,
   ) {}
@@ -60,6 +64,10 @@ export class TenantsService {
     const syncLocation = assertValidTenantSyncLocationForContext(requestedSyncLocation, {
       tenant: { id: tenantId, name, metadata },
     });
+    const fileName = validateProjectionFileName(input.dto.fileName);
+    const syncFileExtension = input.dto.syncFileExtension ?? 'yaml';
+    const outputTemplate = await this.resolveTemplate(input.dto.outputTemplate ?? null);
+    const skipTemplating = input.dto.skipTemplating ?? false;
 
     const createdKey = await this.keyProvider.createTenantKey({ tenantId, version: 1 });
 
@@ -71,6 +79,10 @@ export class TenantsService {
           name,
           metadata,
           syncRequested: input.dto.syncLocation ?? null,
+          fileName,
+          syncFileExtension,
+          outputTemplate,
+          skipTemplating,
           gitDestinationId,
         }),
         responseStatus: HttpStatus.CREATED,
@@ -91,6 +103,10 @@ export class TenantsService {
             activeKekVersion: 1,
             syncLocation,
             gitDestinationId,
+            syncFileExtension,
+            fileName,
+            outputTemplateName: outputTemplate,
+            skipTemplating,
             metadata,
             createdAt: now,
             updatedAt: now,
@@ -151,13 +167,17 @@ export class TenantsService {
     }
   }
 
-  async get(tenantId: string, principal: AuthPrincipal): Promise<TenantResponse> {
+  async get(tenantId: string, principal: AuthPrincipal, skipTemplatingParam?: string): Promise<TenantResponse> {
     this.access.assertAccess(principal, tenantId);
     const tenant = await this.tenants.findById(tenantId);
     if (!tenant || tenant.status === 'DELETED') {
       throw new NotFoundException('Tenant not found');
     }
-    return toTenantResponse(tenant);
+    const skipTemplating = this.resolveSkipTemplating(
+      tenant.skipTemplating,
+      skipTemplatingParam,
+    );
+    return this.toTenantApiResponse(tenant, skipTemplating);
   }
 
   async update(
@@ -194,6 +214,17 @@ export class TenantsService {
           if (dto.gitDestinationId) {
             await this.gitDestinations.requireDestination(dto.gitDestinationId, manager);
           }
+          const fileName =
+            dto.fileName !== undefined
+              ? validateProjectionFileName(dto.fileName)
+              : tenant.fileName;
+          const syncFileExtension = dto.syncFileExtension ?? tenant.syncFileExtension;
+          const outputTemplate =
+            dto.outputTemplate !== undefined
+              ? await this.resolveTemplate(dto.outputTemplate)
+              : tenant.outputTemplateName;
+          const skipTemplating =
+            dto.skipTemplating !== undefined ? dto.skipTemplating : tenant.skipTemplating;
 
           if (name !== tenant.name) {
             const conflicting = await this.tenants.findByName(name, manager);
@@ -203,16 +234,33 @@ export class TenantsService {
           }
 
           const changedFields = (
-            ['name', 'metadata', 'syncLocation', 'gitDestinationId', 'status'] as const
+            [
+              'name',
+              'metadata',
+              'syncLocation',
+              'fileName',
+              'syncFileExtension',
+              'outputTemplate',
+              'skipTemplating',
+              'gitDestinationId',
+              'status',
+            ] as const
           ).filter((field) => {
             const next = {
               name,
               metadata,
               syncLocation,
+              fileName,
+              syncFileExtension,
+              outputTemplate,
+              skipTemplating,
               gitDestinationId,
               status,
             }[field];
-            const current = tenant[field];
+            const current =
+              field === 'outputTemplate'
+                ? tenant.outputTemplateName
+                : (tenant as unknown as Record<string, unknown>)[field];
             if (field === 'metadata') {
               return JSON.stringify(next) !== JSON.stringify(current);
             }
@@ -222,7 +270,18 @@ export class TenantsService {
           const now = new Date();
           await this.tenants.update(
             tenantId,
-            { name, metadata, syncLocation, gitDestinationId, status, updatedAt: now },
+            {
+              name,
+              metadata,
+              syncLocation,
+              fileName,
+              syncFileExtension,
+              outputTemplateName: outputTemplate,
+              skipTemplating,
+              gitDestinationId,
+              status,
+              updatedAt: now,
+            },
             manager,
           );
 
@@ -266,7 +325,7 @@ export class TenantsService {
           if (!updated) {
             throw new NotFoundException('Tenant not found');
           }
-          return toTenantResponse(updated);
+          return this.toTenantApiResponse(updated, false);
         },
       });
     } catch (error) {
@@ -278,5 +337,52 @@ export class TenantsService {
       }
       throw error;
     }
+  }
+
+  private async resolveTemplate(name: string | null): Promise<string | null> {
+    if (name === null || name === undefined || name === '') {
+      return null;
+    }
+    const template = await this.templates.findByName(name);
+    if (!template) {
+      throw new BadRequestException(`Output template does not exist: ${name}`);
+    }
+    return template.name;
+  }
+
+  private resolveSkipTemplating(
+    stored: boolean,
+    queryParam: string | undefined,
+  ): boolean {
+    if (queryParam === undefined || queryParam === '') {
+      return stored;
+    }
+    const normalized = queryParam.toLowerCase();
+    if (normalized === 'true' || normalized === '1') {
+      return true;
+    }
+    if (normalized === 'false' || normalized === '0') {
+      return false;
+    }
+    throw new BadRequestException('skipTemplating must be true or false');
+  }
+
+  private async toTenantApiResponse(
+    tenant: TenantEntity,
+    skipTemplating: boolean,
+  ): Promise<TenantResponse> {
+    const canonical = toTenantResponse(tenant);
+    if (
+      skipTemplating ||
+      !tenant.outputTemplateName
+    ) {
+      return canonical;
+    }
+    const context = {
+      ...canonical,
+      metadata: tenant.metadata,
+    };
+    const rendered = await this.templates.render(tenant.outputTemplateName, context);
+    return rendered as unknown as TenantResponse;
   }
 }

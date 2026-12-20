@@ -41,15 +41,6 @@ export class UpdateGitDestinationDto {
   basePath?: string;
 
   @IsOptional()
-  @IsIn(['json', 'yaml'])
-  fileExtension?: 'json' | 'yaml';
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(16384)
-  outputTemplate?: string | null;
-
-  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(4096)

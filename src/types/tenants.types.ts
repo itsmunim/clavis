@@ -9,6 +9,10 @@ export interface TenantResponse {
   status: TenantStatus;
   activeKekVersion: number;
   syncLocation: string;
+  fileName: string | null;
+  syncFileExtension: 'json' | 'yaml';
+  outputTemplate: string | null;
+  skipTemplating: boolean;
   gitDestinationId: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;

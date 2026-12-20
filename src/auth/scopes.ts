@@ -11,5 +11,6 @@ export const SCOPES = {
   TENANT_KEY_REWRAP: 'tenant-key:rewrap',
   TENANT_KEY_RETIRE: 'tenant-key:retire',
   GIT_DESTINATION_MANAGE: 'git-destination:manage',
+  TEMPLATE_MANAGE: 'template:manage',
   AUDIT_READ: 'audit:read',
 } as const;

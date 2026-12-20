@@ -1,4 +1,12 @@
-import { IsObject, IsOptional, IsString, IsUUID } from 'class-validator';
+import {
+  IsBoolean,
+  IsIn,
+  IsObject,
+  IsOptional,
+  IsString,
+  IsUUID,
+  MaxLength,
+} from 'class-validator';
 
 export class CreateTenantDto {
   @IsString()
@@ -11,6 +19,24 @@ export class CreateTenantDto {
   @IsOptional()
   @IsString()
   syncLocation?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  fileName?: string;
+
+  @IsOptional()
+  @IsIn(['json', 'yaml'])
+  syncFileExtension?: 'json' | 'yaml';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  outputTemplate?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  skipTemplating?: boolean;
 
   @IsOptional()
   @IsUUID()

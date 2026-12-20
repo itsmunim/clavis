@@ -31,6 +31,10 @@ export class TenantsRepository {
         | 'status'
         | 'metadata'
         | 'syncLocation'
+        | 'fileName'
+        | 'syncFileExtension'
+        | 'outputTemplateName'
+        | 'skipTemplating'
         | 'gitDestinationId'
         | 'updatedAt'
       >

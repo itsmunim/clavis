@@ -13,6 +13,10 @@ const MAX_TAGS = 50;
 const MAX_DESCRIPTION_LENGTH = 1024;
 const MAX_TENANT_NAME_LENGTH = 128;
 const MAX_SECRET_GROUP_NAME_LENGTH = 63;
+const MAX_PROJECTION_FILE_NAME_LENGTH = 128;
+const MAX_TEMPLATE_NAME_LENGTH = 255;
+const PROJECTION_FILE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const TEMPLATE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -190,4 +194,37 @@ export function validateKubernetesSecretType(value: unknown): string {
     throw new BadRequestException('Kubernetes secret type is invalid');
   }
   return value;
+}
+
+export function validateProjectionFileName(
+  value: unknown,
+  label = 'fileName',
+): string | null {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (
+    text.length === 0 ||
+    text.length > MAX_PROJECTION_FILE_NAME_LENGTH ||
+    !PROJECTION_FILE_NAME_PATTERN.test(text) ||
+    /(^|\.)(json|yaml)$/i.test(text)
+  ) {
+    throw new BadRequestException(
+      `${label} must be a relative file name without an extension`,
+    );
+  }
+  return text;
+}
+
+export function validateTemplateName(value: unknown): string {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (
+    text.length === 0 ||
+    text.length > MAX_TEMPLATE_NAME_LENGTH ||
+    !TEMPLATE_NAME_PATTERN.test(text)
+  ) {
+    throw new BadRequestException('Template name is invalid');
+  }
+  return text;
 }

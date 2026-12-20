@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
 } from '@nestjs/common';
 import { CurrentPrincipal, RequestId } from '../auth/decorators/current-principal.decorator.js';
 import { RequireScopes } from '../auth/decorators/require-scopes.decorator.js';
@@ -40,9 +41,10 @@ export class TenantsController {
   @RequireScopes(SCOPES.TENANT_READ)
   get(
     @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Query('skipTemplating') skipTemplating: string | undefined,
     @CurrentPrincipal() principal: AuthPrincipal,
   ): Promise<TenantResponse> {
-    return this.tenantsService.get(tenantId, principal);
+    return this.tenantsService.get(tenantId, principal, skipTemplating);
   }
 
   @Patch(':tenantId')

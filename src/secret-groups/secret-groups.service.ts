@@ -36,6 +36,7 @@ import {
   validateKubernetesSecretName,
   validateKubernetesSecretType,
   validateMetadata,
+  validateProjectionFileName,
   validateSecretData,
   validateSecretGroupName,
   validateTags,
@@ -53,6 +54,7 @@ import { UpdateSecretGroupMetadataDto } from './dto/update-secret-group-metadata
 import { SecretGroupEntity } from './entities/secret-group.entity.js';
 import { toSecretGroupResponse } from './secret-groups.mapper.js';
 import { SecretGroupsRepository } from './secret-groups.repository.js';
+import { TemplatesRepository } from '../templates/templates.repository.js';
 
 @Injectable()
 export class SecretGroupsService {
@@ -64,6 +66,7 @@ export class SecretGroupsService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly crypto: PayloadCryptoService,
+    private readonly templates: TemplatesRepository,
   ) {}
 
   async create(
@@ -87,6 +90,10 @@ export class SecretGroupsService {
       dto.syncLocation ?? DEFAULT_SECRET_GROUP_SYNC_LOCATION,
       this.templateContext(tenant, { id: groupId, name, metadata }),
     );
+    const fileName = validateProjectionFileName(dto.fileName);
+    const syncFileExtension = dto.syncFileExtension ?? 'yaml';
+    const outputTemplate = await this.resolveTemplate(dto.outputTemplate ?? null);
+    const skipTemplating = dto.skipTemplating ?? false;
 
     const encrypted = await this.encryptOrThrow({
       tenantId,
@@ -107,6 +114,10 @@ export class SecretGroupsService {
           metadata,
           tags,
           syncLocation: dto.syncLocation ?? null,
+          fileName,
+          syncFileExtension,
+          outputTemplate,
+          skipTemplating,
         }),
         responseStatus: HttpStatus.CREATED,
         handler: async (manager) => {
@@ -136,6 +147,11 @@ export class SecretGroupsService {
             payloadAuthTag: encrypted.authTag,
             payloadHash: null,
             syncLocation,
+            syncFileExtension,
+            fileName,
+            outputTemplateName: outputTemplate,
+            skipTemplating,
+            gitDestinationId: null,
             metadata,
             tags,
             createdAt: now,
@@ -212,6 +228,7 @@ export class SecretGroupsService {
     tenantId: string,
     secretGroupId: string,
     principal: AuthPrincipal,
+    skipTemplatingParam?: string,
   ): Promise<SecretGroupResponse> {
     this.access.assertAccess(principal, tenantId);
     await this.requireTenant(tenantId, false);
@@ -219,7 +236,11 @@ export class SecretGroupsService {
     if (!group) {
       throw new NotFoundException('Secret group not found');
     }
-    return toSecretGroupResponse(group);
+    const skipTemplating = this.resolveSkipTemplating(
+      group.skipTemplating,
+      skipTemplatingParam,
+    );
+    return this.toSecretGroupApiResponse(group, skipTemplating);
   }
 
   async replacePayload(
@@ -249,6 +270,17 @@ export class SecretGroupsService {
       dto.syncLocation ?? group.syncLocation ?? DEFAULT_SECRET_GROUP_SYNC_LOCATION,
       this.templateContext(tenant, { id: secretGroupId, name: group.name, metadata }),
     );
+    const fileName =
+      dto.fileName !== undefined
+        ? validateProjectionFileName(dto.fileName)
+        : group.fileName;
+    const syncFileExtension = dto.syncFileExtension ?? group.syncFileExtension;
+    const outputTemplate =
+      dto.outputTemplate !== undefined
+        ? await this.resolveTemplate(dto.outputTemplate)
+        : group.outputTemplateName;
+    const skipTemplating =
+      dto.skipTemplating !== undefined ? dto.skipTemplating : group.skipTemplating;
 
     const nextPayloadVersion = group.payloadVersion + 1;
     const encrypted = await this.encryptOrThrow({
@@ -265,7 +297,18 @@ export class SecretGroupsService {
 
     return this.idempotency.execute<SecretGroupResponse>({
       scope: `secret-group:replace:${tenantId}:${secretGroupId}`,
-      requestHash: hashRequest({ expectedRowVersion, data, description, metadata, tags, syncLocation }),
+      requestHash: hashRequest({
+        expectedRowVersion,
+        data,
+        description,
+        metadata,
+        tags,
+        syncLocation,
+        fileName,
+        syncFileExtension,
+        outputTemplate,
+        skipTemplating,
+      }),
       handler: async (manager) => {
         const changed = await this.secretGroups.updatePayload(
           {
@@ -277,6 +320,10 @@ export class SecretGroupsService {
               metadata,
               tags,
               syncLocation,
+              fileName,
+              syncFileExtension,
+              outputTemplateName: outputTemplate,
+              skipTemplating,
               payloadVersion: nextPayloadVersion,
               revision: nextRevision,
               rowVersion: nextRowVersion,
@@ -346,7 +393,16 @@ export class SecretGroupsService {
   ): Promise<SecretGroupResponse> {
     this.access.assertAccess(principal, tenantId);
     const expectedRowVersion = parseIfMatchHeader(ifMatchHeader);
-    const hasUpdate = (['description', 'metadata', 'tags', 'syncLocation'] as const).some(
+    const hasUpdate = ([
+      'description',
+      'metadata',
+      'tags',
+      'syncLocation',
+      'fileName',
+      'syncFileExtension',
+      'outputTemplate',
+      'skipTemplating',
+    ] as const).some(
       (field) => dto[field] !== undefined,
     );
     if (!hasUpdate) {
@@ -368,17 +424,47 @@ export class SecretGroupsService {
       dto.syncLocation ?? group.syncLocation ?? DEFAULT_SECRET_GROUP_SYNC_LOCATION,
       this.templateContext(tenant, { id: secretGroupId, name: group.name, metadata }),
     );
+    const fileName =
+      dto.fileName !== undefined
+        ? validateProjectionFileName(dto.fileName)
+        : group.fileName;
+    const syncFileExtension = dto.syncFileExtension ?? group.syncFileExtension;
+    const outputTemplate =
+      dto.outputTemplate !== undefined
+        ? await this.resolveTemplate(dto.outputTemplate)
+        : group.outputTemplateName;
+    const skipTemplating =
+      dto.skipTemplating !== undefined ? dto.skipTemplating : group.skipTemplating;
 
     const nextRevision = group.revision + 1;
     const nextRowVersion = group.rowVersion + 1;
     const now = new Date();
-    const changedFields = (['description', 'metadata', 'tags', 'syncLocation'] as const).filter(
+    const changedFields = ([
+      'description',
+      'metadata',
+      'tags',
+      'syncLocation',
+      'fileName',
+      'syncFileExtension',
+      'outputTemplate',
+      'skipTemplating',
+    ] as const).filter(
       (field) => dto[field] !== undefined,
     );
 
     return this.idempotency.execute<SecretGroupResponse>({
       scope: `secret-group:metadata:${tenantId}:${secretGroupId}`,
-      requestHash: hashRequest({ expectedRowVersion, description, metadata, tags, syncLocation }),
+      requestHash: hashRequest({
+        expectedRowVersion,
+        description,
+        metadata,
+        tags,
+        syncLocation,
+        fileName,
+        syncFileExtension,
+        outputTemplate,
+        skipTemplating,
+      }),
       handler: async (manager) => {
         const changed = await this.secretGroups.updateMetadata(
           {
@@ -390,6 +476,10 @@ export class SecretGroupsService {
               metadata,
               tags,
               syncLocation,
+              fileName,
+              syncFileExtension,
+              outputTemplateName: outputTemplate,
+              skipTemplating,
               revision: nextRevision,
               rowVersion: nextRowVersion,
               updatedAt: now,
@@ -628,9 +718,61 @@ export class SecretGroupsService {
     secretGroup: { id: string; name: string; metadata: Record<string, unknown> },
   ) {
     return {
-      tenant: { id: tenant.id, name: tenant.name, metadata: tenant.metadata },
+      tenant: {
+        id: tenant.id,
+        name: tenant.name,
+        metadata: tenant.metadata,
+      },
       secretGroup,
     };
+  }
+
+  private async resolveTemplate(name: string | null): Promise<string | null> {
+    if (name === null || name === undefined || name === '') {
+      return null;
+    }
+    const template = await this.templates.findByName(name);
+    if (!template) {
+      throw new BadRequestException(`Output template does not exist: ${name}`);
+    }
+    return template.name;
+  }
+
+  private resolveSkipTemplating(
+    stored: boolean,
+    queryParam: string | undefined,
+  ): boolean {
+    if (queryParam === undefined || queryParam === '') {
+      return stored;
+    }
+    const normalized = queryParam.toLowerCase();
+    if (normalized === 'true' || normalized === '1') {
+      return true;
+    }
+    if (normalized === 'false' || normalized === '0') {
+      return false;
+    }
+    throw new BadRequestException('skipTemplating must be true or false');
+  }
+
+  private async toSecretGroupApiResponse(
+    group: SecretGroupEntity,
+    skipTemplating: boolean,
+  ): Promise<SecretGroupResponse> {
+    const canonical = toSecretGroupResponse(group);
+    if (skipTemplating || !group.outputTemplateName) {
+      return canonical;
+    }
+    const context = {
+      ...canonical,
+      metadata: group.metadata,
+      tenant: {
+        id: group.tenantId,
+        name: group.name,
+      },
+    };
+    const rendered = await this.templates.render(group.outputTemplateName, context);
+    return rendered as unknown as SecretGroupResponse;
   }
 
   private toEncryptedPayload(group: SecretGroupEntity): EncryptedPayload {

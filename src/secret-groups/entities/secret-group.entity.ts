@@ -4,10 +4,10 @@ import {
   Entity,
   ForeignKey,
   Index,
-  PrimaryGeneratedColumn,
   Unique,
 } from 'typeorm';
 import type { SecretGroupStatus } from '../../types/index.js';
+import { SyncableEntity } from '../../common/entities/syncable.entity.js';
 import { TenantKeyVersionEntity } from '../../key-management/entities/tenant-key-version.entity.js';
 import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
 
@@ -15,6 +15,7 @@ import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
 @Unique('secret_groups_tenant_name_unique', ['tenantId', 'name'])
 @Index('secret_groups_tenant_id_idx', ['tenantId', 'id'])
 @Index('secret_groups_tenant_kek_idx', ['tenantId', 'kekVersion'])
+@Index('secret_groups_output_template_idx', ['outputTemplateName'])
 @ForeignKey(
   () => TenantKeyVersionEntity,
   ['tenant_id', 'kek_version'],
@@ -25,6 +26,10 @@ import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
   'secret_groups_status_check',
   "status IN ('ACTIVE', 'DELETING', 'DELETED')",
 )
+@Check(
+  'secret_groups_sync_file_extension_check',
+  "sync_file_extension IN ('json', 'yaml')",
+)
 @Check('secret_groups_payload_version_check', 'payload_version >= 1')
 @Check('secret_groups_revision_check', 'revision >= 1')
 @Check('secret_groups_row_version_check', 'row_version >= 1')
@@ -33,10 +38,7 @@ import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
   'encryption_format_version >= 1',
 )
 @Check('secret_groups_kek_version_check', 'kek_version >= 1')
-export class SecretGroupEntity {
-  @PrimaryGeneratedColumn('uuid')
-  id!: string;
-
+export class SecretGroupEntity extends SyncableEntity {
   @ForeignKey(() => TenantEntity, 'id', {
     name: 'secret_groups_tenant_id_fkey',
     onDelete: 'RESTRICT',
@@ -92,20 +94,8 @@ export class SecretGroupEntity {
   @Column({ type: 'text', name: 'payload_hash', nullable: true })
   payloadHash!: string | null;
 
-  @Column({ type: 'text', name: 'sync_location', nullable: true })
-  syncLocation!: string | null;
-
-  @Column({ type: 'jsonb', default: {} })
-  metadata!: Record<string, unknown>;
-
   @Column({ type: 'jsonb', default: [] })
   tags!: string[];
-
-  @Column({ type: 'timestamptz', name: 'created_at', default: () => 'now()' })
-  createdAt!: Date;
-
-  @Column({ type: 'timestamptz', name: 'updated_at', default: () => 'now()' })
-  updatedAt!: Date;
 
   @Column({ type: 'text', name: 'created_by', nullable: true })
   createdBy!: string | null;
