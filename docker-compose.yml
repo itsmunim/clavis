@@ -14,26 +14,44 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
+
+  keys:
+    build: .
+    image: clavis-local
+    user: '${CLAVIS_UID:-0}:${CLAVIS_GID:-0}'
+    command:
+      - sh
+      - -c
+      - >-
+        node scripts/generate-keys.mjs /secrets &&
+        TOKEN_SIGNING_KEY_FILE=/secrets/token-signing-key
+        LOCAL_TOKEN_FILE=/secrets/local-token
+        node scripts/generate-local-jwt.mjs
+    volumes:
+      - ./secrets:/secrets
 
   migrate:
     build: .
+    image: clavis-local
     command: ['node', 'dist/database/migrate.js', 'up']
     environment:
       DATABASE_URL: postgresql://clavis:replace-me@db:5432/clavis
       DATABASE_SSL: 'false'
-      PLATFORM_ROOT_KEY_FILE: /run/secrets/platform_root_key
-      TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
-      GIT_CREDENTIAL_ENCRYPTION_KEY_FILE: /run/secrets/git_credential_encryption_key
-    secrets:
-      - platform_root_key
-      - token_signing_key
-      - git_credential_encryption_key
+      PLATFORM_ROOT_KEY_FILE: /run/secrets/platform-root-key
+      TOKEN_SIGNING_KEY_FILE: /run/secrets/token-signing-key
+      GIT_CREDENTIAL_ENCRYPTION_KEY_FILE: /run/secrets/git-credential-encryption-key
+    volumes:
+      - ./secrets:/run/secrets:ro
     depends_on:
       db:
         condition: service_healthy
+      keys:
+        condition: service_completed_successfully
 
   api:
     build: .
+    image: clavis-local
     ports:
       - '3000:3000'
     environment:
@@ -43,32 +61,35 @@ services:
       DATABASE_URL: postgresql://clavis:replace-me@db:5432/clavis
       DATABASE_SSL: 'false'
       DATABASE_POOL_MAX: 20
-      PLATFORM_ROOT_KEY_FILE: /run/secrets/platform_root_key
-      TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
-      GIT_CREDENTIAL_ENCRYPTION_KEY_FILE: /run/secrets/git_credential_encryption_key
+      PLATFORM_ROOT_KEY_FILE: /run/secrets/platform-root-key
+      TOKEN_SIGNING_KEY_FILE: /run/secrets/token-signing-key
+      GIT_CREDENTIAL_ENCRYPTION_KEY_FILE: /run/secrets/git-credential-encryption-key
       OUTBOX_POLL_INTERVAL_MS: 1000
       OUTBOX_BATCH_SIZE: 50
       WORKER_CONCURRENCY: 10
       ROTATION_BATCH_SIZE: 100
       ROTATION_MAX_ATTEMPTS: 10
       LOG_LEVEL: info
-    secrets:
-      - platform_root_key
-      - token_signing_key
-      - git_credential_encryption_key
+    volumes:
+      - ./secrets:/run/secrets:ro
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/health/live').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
     depends_on:
       db:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-
-secrets:
-  platform_root_key:
-    file: ./secrets/platform-root-key
-  token_signing_key:
-    file: ./secrets/token-signing-key
-  git_credential_encryption_key:
-    file: ./secrets/git-credential-encryption-key
+    restart: unless-stopped
 
 volumes:
   pgdata:

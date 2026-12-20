@@ -407,6 +407,13 @@ GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key" 
 
 Open **http://localhost:3000/docs** to explore the API.
 
+To run the whole stack in containers instead (PostgreSQL, key/operator-token
+generation, migrations, and the API), use `docker compose up --build`. Any keys
+missing from `./secrets` are generated automatically; existing files are left
+untouched. On a rootful Docker host, export `CLAVIS_UID=$(id -u)` and
+`CLAVIS_GID=$(id -g)` so the generated files are owned by your user (on Docker
+Desktop and Podman machines this happens automatically).
+
 Common commands:
 
 | Command | Purpose |
