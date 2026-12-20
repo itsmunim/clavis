@@ -61,9 +61,9 @@ export const envSchema = z
 
     PLATFORM_ROOT_KEY_FILE: z.string().min(1),
 
-    AUTH_JWT_SECRET_FILE: z.string().min(1),
-    AUTH_JWT_ISSUER: optionalNonEmptyString,
-    AUTH_JWT_AUDIENCE: optionalNonEmptyString,
+    TOKEN_SIGNING_KEY_FILE: optionalNonEmptyString,
+    TOKEN_PUBLIC_KEY_FILE: optionalNonEmptyString,
+    CLIENT_ACCESS_TOKEN_TTL_SECONDS: intFromEnv(900, 60, 86400),
 
     GIT_CREDENTIAL_ENCRYPTION_KEY_FILE: optionalNonEmptyString,
 
@@ -89,7 +89,23 @@ export const envSchema = z
           message: 'RUNTIME_PROFILE=decrypt-only requires ROLE=api',
         });
       }
+      if (!env.TOKEN_PUBLIC_KEY_FILE) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['TOKEN_PUBLIC_KEY_FILE'],
+          message:
+            'RUNTIME_PROFILE=decrypt-only requires TOKEN_PUBLIC_KEY_FILE to verify access tokens',
+        });
+      }
       return;
+    }
+
+    if ((env.ROLE === 'api' || env.ROLE === 'all') && !env.TOKEN_SIGNING_KEY_FILE) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['TOKEN_SIGNING_KEY_FILE'],
+        message: 'TOKEN_SIGNING_KEY_FILE is required for api/all roles to issue access tokens',
+      });
     }
 
     if (

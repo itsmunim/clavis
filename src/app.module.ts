@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import type { RuntimeProfile } from './types/index.js';
+import { ApiClientsModule } from './api-clients/api-clients.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AppConfigModule } from './common/config/app-config.module.js';
 import { AppLoggerModule } from './common/logging/app-logger.module.js';
@@ -7,6 +8,7 @@ import { CryptoModule } from './crypto/crypto.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { MetricsModule } from './metrics/metrics.module.js';
+import { OAuthModule } from './oauth/oauth.module.js';
 import { RenderModule } from './render/render.module.js';
 import { RotationModule } from './rotation/rotation.module.js';
 import { GitDestinationsModule } from './git-destinations/git-destinations.module.js';
@@ -25,6 +27,8 @@ import { TemplatesModule } from './templates/templates.module.js';
     HealthModule.forRoot('full'),
     MetricsModule,
     TemplatesModule,
+    ApiClientsModule,
+    OAuthModule,
     TenantsModule,
     SecretGroupsModule,
     RenderModule,

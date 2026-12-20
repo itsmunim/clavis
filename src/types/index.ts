@@ -1,4 +1,5 @@
 export * from './audit.types.js';
+export * from './api-clients.types.js';
 export * from './auth.types.js';
 export * from './config.types.js';
 export * from './crypto.types.js';

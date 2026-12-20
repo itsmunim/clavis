@@ -8,7 +8,6 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { PostgreSqlContainer, StartedPostgreSqlContainer } from '@testcontainers/postgresql';
-import { SignJWT } from 'jose';
 import request from 'supertest';
 import { parse as parseYaml } from 'yaml';
 import { DataSource } from 'typeorm';
@@ -23,8 +22,8 @@ import { GitSyncWorkerService } from '../../src/git-sync/git-sync.worker.js';
 import { TenantKeyVersionRepository } from '../../src/key-management/tenant-key-version.repository.js';
 import { MetricsService } from '../../src/metrics/metrics.service.js';
 import { RotationWorkerService } from '../../src/rotation/rotation.worker.js';
-
-const authSecret = '0123456789abcdef0123456789abcdef0123456789abcdef';
+import { signAccessToken, writeTokenKeyFiles } from '../helpers/token-keys.js';
+import type { TokenKeyFiles } from '../helpers/token-keys.js';
 
 interface FakeGitHub {
   server: Server;
@@ -163,6 +162,7 @@ describe('Key rotation and Git sync (integration)', () => {
   let api: () => request.Agent;
   let token: string;
   let secretDir: string;
+  let tokenKeys: TokenKeyFiles;
   let fakeGitHub: FakeGitHub;
   let tenantId: string;
   let secretGroupId: string;
@@ -177,10 +177,9 @@ describe('Key rotation and Git sync (integration)', () => {
 
     secretDir = mkdtempSync(join(tmpdir(), 'clavis-phase34-'));
     const rootKeyFile = join(secretDir, 'platform-root-key');
-    const authSecretFile = join(secretDir, 'auth-jwt-secret');
     const gitKeyFile = join(secretDir, 'git-credential-key');
     writeFileSync(rootKeyFile, Buffer.alloc(32, 5).toString('base64'));
-    writeFileSync(authSecretFile, authSecret);
+    tokenKeys = writeTokenKeyFiles(secretDir);
     writeFileSync(gitKeyFile, Buffer.alloc(32, 9).toString('base64'));
 
     process.env.NODE_ENV = 'test';
@@ -189,7 +188,7 @@ describe('Key rotation and Git sync (integration)', () => {
     process.env.DATABASE_URL = container.getConnectionUri();
     process.env.DATABASE_SSL = 'false';
     process.env.PLATFORM_ROOT_KEY_FILE = rootKeyFile;
-    process.env.AUTH_JWT_SECRET_FILE = authSecretFile;
+    process.env.TOKEN_SIGNING_KEY_FILE = tokenKeys.signingKeyFile;
     process.env.GIT_CREDENTIAL_ENCRYPTION_KEY_FILE = gitKeyFile;
     process.env.RATE_LIMIT_ENABLED = 'false';
 
@@ -202,7 +201,8 @@ describe('Key rotation and Git sync (integration)', () => {
     app = nestApp;
     api = () => request(app.getHttpServer());
 
-    token = await new SignJWT({
+    token = await signAccessToken(tokenKeys.privateKey, {
+      subject: 'phase34-test',
       scopes: [
         'tenant:create',
         'tenant:read',
@@ -219,12 +219,7 @@ describe('Key rotation and Git sync (integration)', () => {
         'audit:read',
       ],
       tenants: ['*'],
-    })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setSubject('phase34-test')
-      .setIssuedAt()
-      .setExpirationTime('5m')
-      .sign(new Uint8Array(Buffer.from(authSecret)));
+    });
   });
 
   afterAll(async () => {

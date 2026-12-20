@@ -27,9 +27,9 @@ export interface Env {
   DATABASE_SSL: boolean;
   DATABASE_POOL_MAX: number;
   PLATFORM_ROOT_KEY_FILE: string;
-  AUTH_JWT_SECRET_FILE: string;
-  AUTH_JWT_ISSUER?: string;
-  AUTH_JWT_AUDIENCE?: string;
+  TOKEN_SIGNING_KEY_FILE?: string;
+  TOKEN_PUBLIC_KEY_FILE?: string;
+  CLIENT_ACCESS_TOKEN_TTL_SECONDS: number;
   GIT_CREDENTIAL_ENCRYPTION_KEY_FILE?: string;
   RATE_LIMIT_ENABLED: boolean;
   RATE_LIMIT_WINDOW_SECONDS: number;

@@ -1,43 +1,46 @@
 #!/usr/bin/env node
 import { readFile, writeFile, chmod } from 'node:fs/promises';
+import { createPrivateKey } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
-const defaultSecretPath = join(scriptDir, '..', 'secrets', 'auth-jwt-secret');
-const defaultTokenPath = join(scriptDir, '..', 'secrets', 'auth-jwt-token');
+const defaultKeyPath = join(scriptDir, '..', 'secrets', 'token-signing-key');
+const defaultTokenPath = join(scriptDir, '..', 'secrets', 'local-token');
 
-const secretPath = process.env.AUTH_JWT_SECRET_FILE
-  ? resolve(process.env.AUTH_JWT_SECRET_FILE)
-  : defaultSecretPath;
-const tokenPath = process.env.AUTH_JWT_TOKEN_FILE
-  ? resolve(process.env.AUTH_JWT_TOKEN_FILE)
+const keyPath = process.env.TOKEN_SIGNING_KEY_FILE
+  ? resolve(process.env.TOKEN_SIGNING_KEY_FILE)
+  : defaultKeyPath;
+const tokenPath = process.env.LOCAL_TOKEN_FILE
+  ? resolve(process.env.LOCAL_TOKEN_FILE)
   : defaultTokenPath;
 
-const ttlDays = Number(process.env.AUTH_JWT_TOKEN_TTL_DAYS ?? '30');
+const ttlDays = Number(process.env.LOCAL_TOKEN_TTL_DAYS ?? '30');
 if (!Number.isInteger(ttlDays) || ttlDays <= 0) {
-  console.error('AUTH_JWT_TOKEN_TTL_DAYS must be a positive integer');
+  console.error('LOCAL_TOKEN_TTL_DAYS must be a positive integer');
   process.exit(1);
 }
 
-let secret;
+let privatePem;
 try {
-  secret = (await readFile(secretPath, 'utf8')).trim();
+  privatePem = (await readFile(keyPath, 'utf8')).trim();
 } catch {
-  console.error(`Auth JWT secret file could not be read: ${secretPath}`);
+  console.error(`Token signing key could not be read: ${keyPath}`);
+  console.error('Generate it first with: ./scripts/generate-token-keys.sh');
   process.exit(1);
 }
 
-if (Buffer.byteLength(secret, 'utf8') < 32) {
-  console.error('Auth JWT secret must be at least 32 bytes');
+const privateKey = createPrivateKey(privatePem);
+if (privateKey.asymmetricKeyType !== 'ed25519') {
+  console.error(`Token signing key is not an Ed25519 key: ${keyPath}`);
   process.exit(1);
 }
 
 const now = Date.now();
 const expiresAt = new Date(now + ttlDays * 24 * 60 * 60 * 1000);
-let jwt = new SignJWT({
-  scopes: [
+const token = await new SignJWT({
+  scope: [
     'tenant:create',
     'tenant:read',
     'tenant:update',
@@ -50,25 +53,20 @@ let jwt = new SignJWT({
     'tenant-key:rewrap',
     'tenant-key:retire',
     'git-destination:manage',
+    'template:manage',
+    'client:manage',
     'audit:read',
-  ],
+  ].join(' '),
   tenants: ['*'],
 })
-  .setProtectedHeader({ alg: 'HS256' })
+  .setProtectedHeader({ alg: 'EdDSA' })
   .setSubject('local-operator')
   .setIssuedAt(Math.floor(now / 1000))
-  .setExpirationTime(Math.floor(expiresAt.getTime() / 1000));
+  .setIssuer('clavis')
+  .setAudience('clavis')
+  .setExpirationTime(Math.floor(expiresAt.getTime() / 1000))
+  .sign(privateKey);
 
-const issuer = process.env.AUTH_JWT_ISSUER?.trim();
-const audience = process.env.AUTH_JWT_AUDIENCE?.trim();
-if (issuer) {
-  jwt = jwt.setIssuer(issuer);
-}
-if (audience) {
-  jwt = jwt.setAudience(audience);
-}
-
-const token = await jwt.sign(new TextEncoder().encode(secret));
 await writeFile(tokenPath, token, { mode: 0o600 });
 await chmod(tokenPath, 0o600);
 

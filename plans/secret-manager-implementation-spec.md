@@ -800,8 +800,9 @@ branch/path configuration without exposing credentials.
 ### 6.5 API conventions
 
 -   TLS required in production.
--   Authentication via static HS256 JWT bearer tokens in the current release;
-    OIDC/mTLS remain future extensions.
+-   Authentication via Clavis-issued EdDSA bearer tokens from the built-in
+    client-credentials registry; interactive OIDC/mTLS remain future
+    extensions.
 -   Authorization scopes must distinguish tenant administration, secret
     metadata read/write, plaintext read, key rotation, rewrap, key
     retirement and Git destination management.
@@ -822,10 +823,11 @@ branch/path configuration without exposing credentials.
 ### 6.6 Implemented endpoint catalog (current release)
 
 The current implementation is intentionally small. It uses PostgreSQL as the
-authoritative store, `PLATFORM_ROOT_KEY_FILE` for envelope encryption, static
-HS256 JWTs for authentication, and GitLab/GitHub as optional Git projections.
-There is no OIDC mode and no Vault/KMS provider in this release; those remain
-future extensions.
+authoritative store, `PLATFORM_ROOT_KEY_FILE` for envelope encryption,
+Clavis-issued EdDSA tokens from the built-in client-credentials registry for
+authentication, and GitLab/GitHub as optional Git projections.
+Interactive OIDC login flows, Vault/KMS providers, and Git-to-database import
+remain future extensions.
 
 All routes below are under `/api/v1` unless noted. Every route except health and
 metrics requires `Authorization: Bearer <jwt>` and the listed scope.
@@ -1367,10 +1369,9 @@ DATABASE_SSL=true
 DATABASE_POOL_MAX=20
 
 PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key
-AUTH_JWT_SECRET_FILE=/run/secrets/auth-jwt-secret
-# Optional issuer/audience validation.
-# AUTH_JWT_ISSUER=clavis
-# AUTH_JWT_AUDIENCE=clavis-api
+TOKEN_SIGNING_KEY_FILE=/run/secrets/token-signing-key
+# TOKEN_PUBLIC_KEY_FILE=/run/secrets/token-public-key
+# CLIENT_ACCESS_TOKEN_TTL_SECONDS=900
 
 GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-key
 

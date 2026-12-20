@@ -38,6 +38,7 @@ changing the API.
   - [Key rotation](#key-rotation)
 - [Architecture](#architecture)
 - [Deployment](#deployment)
+  - [Securing deployments](#securing-deployments)
 - [Development](#development)
 - [Security](#security)
   - [Security audit](#security-audit)
@@ -103,7 +104,11 @@ Implemented:
 - Tenant and secret-group CRUD with optimistic concurrency (`If-Match`) and
   idempotent create.
 - AES-256-GCM envelope encryption with `PLATFORM_ROOT_KEY_FILE`.
-- Static HS256 JWT auth with `sub`, `scopes`, and `tenants` claims.
+- JWT auth with `sub`, `scope`/`scopes`, and `tenants` claims. Clavis issues
+  short-lived EdDSA (Ed25519) tokens and acts as its own OAuth2 authorization
+  server for machine clients.
+- Registered API clients with hashed secrets, scoped grants, tenant
+  allowlists, and instant disable/rotation (`client:manage`).
 - Plaintext secret-group read and Kubernetes Secret rendering.
 - Reverse rendering from Git `EncryptedTenant` + `EncryptedSecretGroup`
   documents.
@@ -117,21 +122,22 @@ Implemented:
   and per-process rate limiting.
 - Swagger UI at `/docs` and OpenAPI JSON at `/docs-json`.
 
-Not included in this release: OIDC, Vault Transit, external KMS/HSM, and
-Git-to-database import. Those are future extensions.
+Not included in this release: interactive OIDC login flows (authorization code +
+PKCE), Vault Transit, external KMS/HSM, and Git-to-database import. Those are
+future extensions.
 
 ## Quick start
 
 ```sh
 ./scripts/generate-root-key.sh
-docker compose up -d postgres
+docker compose up -d db
 DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
   pnpm migration:run
 # After changing entities:
 DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
   pnpm migration:generate
 PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key" \
-AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret" \
+TOKEN_SIGNING_KEY_FILE="$PWD/secrets/token-signing-key" \
 GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key" \
   pnpm start:dev
 ```
@@ -140,11 +146,11 @@ Open `http://localhost:3000/docs` to try the API.
 
 ### Try the API with Swagger
 
-1. Copy the local token from `secrets/auth-jwt-token`:
+1. Copy the local token from `secrets/local-token`:
 
    ```sh
-   cat secrets/auth-jwt-token
-   # macOS: pbcopy < secrets/auth-jwt-token
+   cat secrets/local-token
+   # macOS: pbcopy < secrets/local-token
    ```
 
 2. Open `http://localhost:3000/docs`, choose **Authorize**, and paste the JWT.
@@ -173,7 +179,7 @@ curl check, use:
 
 ```sh
 curl -sS http://localhost:3000/api/v1/tenants \
-  -H "Authorization: Bearer $(cat secrets/auth-jwt-token)"
+  -H "Authorization: Bearer $(cat secrets/local-token)"
 ```
 
 ## Configuration
@@ -183,14 +189,14 @@ Copy `.env.example`, then generate the local secrets and Swagger token:
 ```sh
 ./scripts/generate-root-key.sh
 export PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key"
-export AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret"
+export TOKEN_SIGNING_KEY_FILE="$PWD/secrets/token-signing-key"
 export GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key"
 ```
 
-The script writes a local JWT to `secrets/auth-jwt-token`. It has all local
+The script writes a local JWT to `secrets/local-token`. It has all local
 development scopes and access to every tenant (`tenants: ["*"]`), expires in 30
 days by default, and is for local use only. Rerun the script to refresh it. Set
-`AUTH_JWT_TOKEN_TTL_DAYS` to change the lifetime.
+`LOCAL_TOKEN_TTL_DAYS` to change the lifetime.
 
 Required database configuration is either:
 
@@ -210,37 +216,25 @@ Required database configuration is either:
 | `DATABASE_DBNAME`        | unset    | PostgreSQL database                                     |
 | `DATABASE_SSL`           | `false`  | Enable PostgreSQL TLS                                   |
 | `PLATFORM_ROOT_KEY_FILE` | required | 32-byte platform root key, base64/hex/raw               |
-| `AUTH_JWT_SECRET_FILE`   | required | HS256 signing secret                                    |
+| `TOKEN_SIGNING_KEY_FILE` | required | Ed25519 private PEM; required for `api`/`all` roles     |
 
 Common optional settings:
 
-| Variable                 | Default  | Purpose                                                 |
-| ------------------------ | -------- | ------------------------------------------------------- |
-| `DATABASE_URL`           | unset    | PostgreSQL connection URL; alternative to discrete vars |
-| `DATABASE_HOST`          | unset    | PostgreSQL host when not using `DATABASE_URL`           |
-| `DATABASE_PORT`          | `5432`   | PostgreSQL port                                         |
-| `DATABASE_USERNAME`      | unset    | PostgreSQL user                                         |
-| `DATABASE_PASSWORD`      | unset    | PostgreSQL password                                     |
-| `DATABASE_DBNAME`        | unset    | PostgreSQL database                                     |
-| `DATABASE_SSL`           | `false`  | Enable PostgreSQL TLS                                   |
-| `PLATFORM_ROOT_KEY_FILE` | required | 32-byte platform root key, base64/hex/raw               |
-| `AUTH_JWT_SECRET_FILE`   | required | HS256 signing secret                                    |
-
-Common optional settings:
-
-| Variable                             | Default | Purpose                                                          |
-| ------------------------------------ | ------- | ---------------------------------------------------------------- |
-| `ROLE`                               | `all`   | `all`, `api`, or `worker`                                        |
-| `RUNTIME_PROFILE`                    | `full`  | `full`, or `decrypt-only` for a DB-less reverse renderer          |
-| `PORT`                               | `3000`  | HTTP port                                                        |
-| `DATABASE_POOL_MAX`                  | `20`    | PostgreSQL pool size per process                                 |
+| Variable                          | Default | Purpose                                                          |
+| --------------------------------- | ------- | ---------------------------------------------------------------- |
+| `ROLE`                            | `all`   | `all`, `api`, or `worker`                                        |
+| `RUNTIME_PROFILE`                 | `full`  | `full`, or `decrypt-only` for a DB-less reverse renderer          |
+| `TOKEN_PUBLIC_KEY_FILE`           | unset   | Ed25519 public PEM; required for `decrypt-only` (verify only)    |
+| `CLIENT_ACCESS_TOKEN_TTL_SECONDS` | `900`   | Lifetime of issued client access tokens (60–86400)               |
+| `PORT`                            | `3000`  | HTTP port                                                        |
+| `DATABASE_POOL_MAX`               | `20`    | PostgreSQL pool size per process                                 |
 | `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` | unset   | 32-byte key for Git credentials; required to create destinations |
-| `RATE_LIMIT_ENABLED`                 | `true`  | Per-process fixed-window limit                                   |
-| `OUTBOX_POLL_INTERVAL_MS`            | `1000`  | Git sync worker poll interval                                    |
-| `LOG_LEVEL`                          | `info`  | `fatal` … `trace`, or `silent`                                   |
+| `RATE_LIMIT_ENABLED`              | `true`  | Per-process fixed-window limit                                   |
+| `OUTBOX_POLL_INTERVAL_MS`         | `1000`  | Git sync worker poll interval                                    |
+| `LOG_LEVEL`                       | `info`  | `fatal` … `trace`, or `silent`                                   |
 
-The root key and Git credential key must never be committed or baked into
-images.
+The root key, signing keys, and Git credential key must never be committed or
+baked into images.
 
 ### Decrypt-only profile
 
@@ -253,7 +247,7 @@ are unavailable.
 RUNTIME_PROFILE=decrypt-only \
 ROLE=api \
 PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key" \
-AUTH_JWT_SECRET_FILE="$PWD/secrets/auth-jwt-secret" \
+TOKEN_PUBLIC_KEY_FILE="$PWD/secrets/token-public-key" \
 pnpm start:dev
 ```
 
@@ -262,21 +256,52 @@ This mode is useful for GitOps consumers that only need to turn committed
 
 ## Authentication
 
-Tokens are HS256 JWTs signed with `AUTH_JWT_SECRET_FILE`:
+Clavis acts as its own OAuth2 authorization server. Access tokens are
+short-lived EdDSA (Ed25519) JWTs signed with `TOKEN_SIGNING_KEY_FILE` and
+validated against `iss=clavis` and `aud=clavis`.
+
+Every API call requires a Bearer token; unauthenticated calls return `401`.
+The only credential a fresh deployment starts with is the local operator
+token minted from the signing key, so set up authentication in this order:
+
+1. **Generate keys and the operator token** with `./scripts/generate-root-key.sh`.
+   The operator token has all scopes and `tenants: ["*"]` — it is for initial
+   setup and local use only (it is valid as long as its TTL, 30 days by
+   default; `LOCAL_TOKEN_TTL_DAYS` changes this).
+2. **Register an API client for each consuming service** with
+   `POST /api/v1/clients` (requires the `client:manage` scope). The response
+   contains the client secret once — store it in the consumer's secret store.
+   A service cannot call any API before its client is registered and it has
+   exchanged credentials for a token.
+3. **Consumers fetch their own tokens** with the client-credentials grant
+   (`POST /api/v1/oauth/token`) and use them as Bearer tokens for all API
+   calls.
+
+The two ways to obtain a token:
+
+- **Machine clients** authenticate with the client-credentials grant (see
+  [API clients](#api-clients-client-credentials) below) and receive tokens
+  scoped to the grants recorded on their client record.
+- **Operators / local development** mint a token with
+  `./scripts/generate-local-jwt.mjs` (run by `generate-root-key.sh`), which
+  signs with the local signing key.
+
+Verifiers that only check tokens — decrypt-only sidecars, external services —
+need only the public key: set `TOKEN_PUBLIC_KEY_FILE`, or fetch
+`GET /.well-known/jwks.json`.
+
+Token claims:
 
 ```json
 {
   "sub": "operator-1",
-  "scopes": [
-    "tenant:create",
-    "secret-group:create",
-    "secret-group:read-plaintext"
-  ],
+  "scope": "tenant:create secret-group:read-plaintext",
   "tenants": ["*"]
 }
 ```
 
-The guard runs globally. `/health/live`, `/health/ready`, and `/metrics` are
+The legacy `scopes` array claim is also accepted. The guard runs globally.
+`/health/live`, `/health/ready`, `/metrics`, and `/.well-known/jwks.json` are
 public. Tenant access is checked in addition to scopes.
 
 ### Supported scopes
@@ -298,10 +323,55 @@ The complete `scopes` list supported by the JWT guard is:
 | `tenant-key:retire`           | Retire an old KEK version                         |
 | `git-destination:manage`      | Create, update, test, and run Git destinations    |
 | `template:manage`             | Create, update, and delete reusable templates     |
+| `client:manage`               | Register, rotate, disable, and delete API clients |
 | `audit:read`                  | Reserved for audit-event read access              |
 
 Use `tenants: ["*"]` for every tenant, or list specific tenant UUIDs to
 restrict access to those tenants only.
+
+### API clients (client credentials)
+
+Register each consuming service as an API client.
+The client record binds the grants: an immutable `clientId`, a secret that is
+stored only as a scrypt hash and shown once, the allowed scopes, and the
+allowed tenants (`["*"]` or an explicit UUID list).
+
+```sh
+# Register a client (requires the client:manage scope)
+curl -fsS "$BASE_URL/api/v1/clients" \
+  -H "Authorization: Bearer $OPERATOR_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{
+    "clientId": "my-service",
+    "name": "My service",
+    "scopes": ["tenant:read", "secret-group:read-metadata"],
+    "tenants": ["<tenant-uuid>"]
+  }'
+# The response contains clientSecret; store it in the caller's secret store.
+# It cannot be retrieved again — rotate it with PATCH /clients/:id instead.
+
+# Obtain a short-lived access token
+curl -fsS "$BASE_URL/api/v1/oauth/token" \
+  -u "my-service:$CLIENT_SECRET" \
+  --data 'grant_type=client_credentials'
+
+# Optionally request a subset of the granted scopes
+curl -fsS "$BASE_URL/api/v1/oauth/token" \
+  -u "my-service:$CLIENT_SECRET" \
+  --data 'grant_type=client_credentials&scope=tenant:read'
+```
+
+Use the returned `access_token` as a Bearer token on all other endpoints.
+Tokens expire after `CLIENT_ACCESS_TOKEN_TTL_SECONDS` (default 15 minutes);
+clients should refetch shortly before expiry. Disabling a client
+(`PATCH /clients/:id {"status":"DISABLED"}`) stops new token issuance
+immediately; previously issued tokens remain valid until they expire, which is
+why the TTL is kept short. Secret rotation works the same way and returns the
+new secret once.
+
+Public key distribution: verifiers that only need to check Clavis-issued
+tokens can fetch `GET /.well-known/jwks.json` instead of holding any shared
+secret.
 
 ## API
 
@@ -344,6 +414,15 @@ GET    /templates
 GET    /templates/:name
 PATCH  /templates/:name
 DELETE /templates/:name
+
+POST   /clients
+GET    /clients
+GET    /clients/:clientId
+PATCH  /clients/:clientId
+DELETE /clients/:clientId
+
+POST   /oauth/token
+GET    /.well-known/jwks.json
 ```
 
 The full request/response schema is available in Swagger at `/docs`.
@@ -380,18 +459,11 @@ it. The tenant owns a `syncLocation` directory; each secret group owns a
 `syncLocation` relative to that tenant directory.
 
 ```text
-<basePath>/<tenant.syncLocation>/tenant.yaml
-<basePath>/<tenant.syncLocation>/<secretGroup.syncLocation>.yaml
-```
-
-Defaults:
-
-```text
 <basePath>/<tenant.syncLocation>/<tenant.fileName or tenant>.<tenant.syncFileExtension>
 <basePath>/<tenant.syncLocation>/<secretGroup.syncLocation>[/<secretGroup.fileName>].<secretGroup.syncFileExtension>
 ```
 
-Defaults:
+Concretely, with the default locations and YAML format:
 
 ```text
 clusters/prod/tenants/<tenantId>/tenant.yaml
@@ -541,9 +613,6 @@ this repository:
 docker pull ghcr.io/itsmunim/clavis:latest
 ```
 
-If the package is private, make it public once under the repository's package
-settings on GitHub, or authenticate with `docker login ghcr.io`.
-
 ### Releases
 
 Releases are created from the single CI workflow:
@@ -559,7 +628,9 @@ The workflow does not run `git push --tags`; the release tag is created through
 the GitHub Releases API. The next release starts from the latest GitHub release,
 not from `package.json`.
 
-Generate the three key files once:
+Generate the key files once. `generate-root-key.sh` writes the platform root
+key, Ed25519 token keys, the Git credential key, and a local Swagger bearer
+token:
 
 ```sh
 mkdir -p secrets
@@ -601,7 +672,7 @@ docker run -d --name clavis-api --network clavis -p 3000:3000 \
   -e DATABASE_PASSWORD=replace-me \
   -e DATABASE_DBNAME=clavis \
   -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
-  -e AUTH_JWT_SECRET_FILE=/run/secrets/auth-jwt-secret \
+  -e TOKEN_SIGNING_KEY_FILE=/run/secrets/token-signing-key \
   -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
   ghcr.io/itsmunim/clavis:latest
 
@@ -615,7 +686,6 @@ for i in 1 2 3; do
     -e DATABASE_PASSWORD=replace-me \
     -e DATABASE_DBNAME=clavis \
     -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
-    -e AUTH_JWT_SECRET_FILE=/run/secrets/auth-jwt-secret \
     -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
     -e WORKER_CONCURRENCY=10 \
     -e OUTBOX_POLL_INTERVAL_MS=500 \
@@ -633,6 +703,58 @@ Start worker replicas after creating and testing a Git destination and linking
 it to at least one tenant with a valid provider credential. Without a linked
 destination, no Git outbox events are created; workers then only have async
 key-rewrap work (if any).
+
+### Securing deployments
+
+Clavis is transport-agnostic: it does not terminate TLS itself and has no
+opinion about the network in front of it. Any of the following patterns work
+without application changes.
+
+**TLS termination at a proxy (most common).** Run Clavis behind any HTTPS
+reverse proxy (nginx, Traefik, a cloud load balancer, a Kubernetes ingress).
+The proxy terminates TLS and forwards plain HTTP to the Clavis port.
+
+**Service-mesh mTLS (Istio, Linkerd, Cilium).** If Clavis and its callers run
+in a service mesh, the sidecar provides workload-identity mTLS transparently —
+no Clavis configuration is needed. Restrict who can reach Clavis at the mesh
+layer, for example with Istio:
+
+```yaml
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: clavis-strict
+  namespace: clavis
+spec:
+  mtls:
+    mode: STRICT
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: clavis-allow-clients
+  namespace: clavis
+spec:
+  selector:
+    matchLabels:
+      app: clavis
+  rules:
+    - from:
+        - source:
+            principals: ["cluster.local/ns/my-app/sa/my-service"]
+```
+
+Mesh mTLS answers "who is on the wire"; it does not replace application
+authorization. Keep the Clavis scopes/tenant allowlists and treat
+`secret-group:read-plaintext` as privileged regardless of the transport.
+
+**Client-certificate verification.** For non-mesh deployments that want mutual
+TLS without a mesh, terminate TLS at the proxy with client-certificate
+verification enabled there. Clavis still sees plain HTTP from the proxy, and
+application-level authorization remains unchanged.
+
+Layering guidance: transport security (TLS/mTLS) protects the channel; Clavis
+scopes and tenant allowlists protect the data. Use both.
 
 ## Development
 
@@ -654,26 +776,32 @@ key-rewrap work (if any).
 
 ### Security audit
 
-Audit date: 2026-12-19. Security audit result: **0 high, medium, or critical
+Audit date: 2026-12-20. Security audit result: **0 high, medium, or critical
 issues**.
 
 | Check                               | Result                                                             |
 | ----------------------------------- | ------------------------------------------------------------------ |
-| `pnpm audit --prod`                 | 0 issues across 181 production dependencies                        |
-| `pnpm audit --audit-level moderate` | 0 issues across 697 total dependencies, including dev and optional |
+| `pnpm audit --prod`                 | 0 issues across production dependencies                            |
+| `pnpm audit --audit-level moderate` | 0 issues across all dependencies, including dev and optional        |
 | `pnpm lint`                         | Pass                                                               |
 | `pnpm typecheck`                    | Pass                                                               |
 | `pnpm build`                        | Pass                                                               |
-| `pnpm test:coverage`                | 86 tests passing, 72.2% line coverage                              |
+| `pnpm test:coverage`                | 119 tests passing, 72.4% line coverage                             |
 
 I pinned `minimatch` to `11.0.13` to clear a dev-only low advisory.
 
 ### Security notes
 
 - Keep `secrets/` out of Git and container images.
-- Use TLS at the ingress.
+- Use TLS at the ingress; see [Securing deployments](#securing-deployments) for
+  mTLS patterns.
 - Treat `secret-group:read-plaintext` as a highly privileged scope.
 - Plaintext responses use `Cache-Control: no-store` and are audited.
+- Token responses use `Cache-Control: no-store` and `Pragma: no-cache`.
+- API client secrets are returned once at creation or rotation and stored only
+  as scrypt hashes; they cannot be retrieved from the API afterwards.
+- Keep `CLIENT_ACCESS_TOKEN_TTL_SECONDS` short so a disabled or rotated client
+  loses access quickly.
 - Git destination credentials are encrypted with a separate key and are never
   returned by the API.
 - Old ciphertext may remain in Git history, forks, caches, and clones even after

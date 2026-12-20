@@ -14,6 +14,7 @@ export type Scope =
   | 'tenant-key:retire'
   | 'git-destination:manage'
   | 'template:manage'
+  | 'client:manage'
   | 'audit:read';
 
 export interface AuthPrincipal {

@@ -22,11 +22,11 @@ services:
       DATABASE_URL: postgresql://clavis:replace-me@db:5432/clavis
       DATABASE_SSL: 'false'
       PLATFORM_ROOT_KEY_FILE: /run/secrets/platform_root_key
-      AUTH_JWT_SECRET_FILE: /run/secrets/auth_jwt_secret
+      TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
       GIT_CREDENTIAL_ENCRYPTION_KEY_FILE: /run/secrets/git_credential_encryption_key
     secrets:
       - platform_root_key
-      - auth_jwt_secret
+      - token_signing_key
       - git_credential_encryption_key
     depends_on:
       db:
@@ -44,7 +44,7 @@ services:
       DATABASE_SSL: 'false'
       DATABASE_POOL_MAX: 20
       PLATFORM_ROOT_KEY_FILE: /run/secrets/platform_root_key
-      AUTH_JWT_SECRET_FILE: /run/secrets/auth_jwt_secret
+      TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
       GIT_CREDENTIAL_ENCRYPTION_KEY_FILE: /run/secrets/git_credential_encryption_key
       OUTBOX_POLL_INTERVAL_MS: 1000
       OUTBOX_BATCH_SIZE: 50
@@ -54,7 +54,7 @@ services:
       LOG_LEVEL: info
     secrets:
       - platform_root_key
-      - auth_jwt_secret
+      - token_signing_key
       - git_credential_encryption_key
     depends_on:
       db:
@@ -65,8 +65,8 @@ services:
 secrets:
   platform_root_key:
     file: ./secrets/platform-root-key
-  auth_jwt_secret:
-    file: ./secrets/auth-jwt-secret
+  token_signing_key:
+    file: ./secrets/token-signing-key
   git_credential_encryption_key:
     file: ./secrets/git-credential-encryption-key
 

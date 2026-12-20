@@ -1,3 +1,4 @@
+import { ApiClientEntity } from '../api-clients/entities/api-client.entity.js';
 import { AuditEventEntity } from '../audit/entities/audit-event.entity.js';
 import { IdempotencyRecordEntity } from '../idempotency/entities/idempotency-record.entity.js';
 import { GitDestinationEntity } from '../git-destinations/entities/git-destination.entity.js';
@@ -10,6 +11,7 @@ import { TemplateEntity } from '../templates/entities/template.entity.js';
 import { TenantEntity } from '../tenants/entities/tenant.entity.js';
 
 export const databaseEntities = [
+  ApiClientEntity,
   TemplateEntity,
   TenantEntity,
   TenantKeyVersionEntity,

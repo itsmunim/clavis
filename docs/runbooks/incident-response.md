@@ -4,7 +4,10 @@
 
 1. Preserve evidence: snapshot logs, audit events, Kubernetes events, and
    provider audit logs. Do not rotate keys before capturing state.
-2. Rotate `AUTH_JWT_SECRET_FILE`; revoke any exposed bearer tokens.
+2. Rotate `TOKEN_SIGNING_KEY_FILE` (replacing the Ed25519 pair invalidates
+   previously issued tokens), rotate any exposed API client secrets with
+   `PATCH /api/v1/clients/:id {"rotateSecret":true}`, and disable suspicious
+   clients with `{"status":"DISABLED"}`.
 3. Revoke exposed Git provider tokens and patch affected Git destinations.
 4. Restrict network access to the API, worker, and PostgreSQL.
 

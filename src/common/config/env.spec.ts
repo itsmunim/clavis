@@ -4,7 +4,7 @@ import { validateEnv } from './env.js';
 const baseEnv = {
   DATABASE_URL: 'postgresql://clavis:replace-me@localhost:5432/clavis',
   PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
-  AUTH_JWT_SECRET_FILE: '/run/secrets/auth-jwt-secret',
+  TOKEN_SIGNING_KEY_FILE: '/run/secrets/token-signing-key',
 };
 
 describe('validateEnv', () => {
@@ -14,6 +14,7 @@ describe('validateEnv', () => {
     expect(env.ROLE).toBe('all');
     expect(env.DATABASE_SSL).toBe(false);
     expect(env.DATABASE_POOL_MAX).toBe(20);
+    expect(env.CLIENT_ACCESS_TOKEN_TTL_SECONDS).toBe(900);
     expect(env.LOG_LEVEL).toBe('info');
   });
 
@@ -24,13 +25,24 @@ describe('validateEnv', () => {
       ROLE: 'worker',
       DATABASE_SSL: 'true',
       DATABASE_POOL_MAX: '50',
+      CLIENT_ACCESS_TOKEN_TTL_SECONDS: '300',
       LOG_LEVEL: 'debug',
     });
     expect(env.PORT).toBe(8080);
     expect(env.ROLE).toBe('worker');
     expect(env.DATABASE_SSL).toBe(true);
     expect(env.DATABASE_POOL_MAX).toBe(50);
+    expect(env.CLIENT_ACCESS_TOKEN_TTL_SECONDS).toBe(300);
     expect(env.LOG_LEVEL).toBe('debug');
+  });
+
+  it('rejects out-of-range token TTLs', () => {
+    expect(() =>
+      validateEnv({ ...baseEnv, CLIENT_ACCESS_TOKEN_TTL_SECONDS: '30' }),
+    ).toThrow(/CLIENT_ACCESS_TOKEN_TTL_SECONDS/);
+    expect(() =>
+      validateEnv({ ...baseEnv, CLIENT_ACCESS_TOKEN_TTL_SECONDS: '100000' }),
+    ).toThrow(/CLIENT_ACCESS_TOKEN_TTL_SECONDS/);
   });
 
   it('accepts discrete database connection variables', () => {
@@ -52,7 +64,7 @@ describe('validateEnv', () => {
     expect(() =>
       validateEnv({
         PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
-        AUTH_JWT_SECRET_FILE: '/run/secrets/auth-jwt-secret',
+        TOKEN_SIGNING_KEY_FILE: '/run/secrets/token-signing-key',
       }),
     ).toThrow(/DATABASE_URL/);
     expect(() =>
@@ -69,7 +81,7 @@ describe('validateEnv', () => {
     const env = validateEnv({
       RUNTIME_PROFILE: 'decrypt-only',
       PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
-      AUTH_JWT_SECRET_FILE: '/run/secrets/auth-jwt-secret',
+      TOKEN_PUBLIC_KEY_FILE: '/run/secrets/token-public-key',
     });
 
     expect(env.RUNTIME_PROFILE).toBe('decrypt-only');
@@ -94,13 +106,45 @@ describe('validateEnv', () => {
     ).toThrow(/ROLE=api/);
   });
 
+  it('requires TOKEN_PUBLIC_KEY_FILE in decrypt-only mode', () => {
+    expect(() =>
+      validateEnv({
+        RUNTIME_PROFILE: 'decrypt-only',
+        PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
+      }),
+    ).toThrow(/TOKEN_PUBLIC_KEY_FILE/);
+  });
+
+  it('requires TOKEN_SIGNING_KEY_FILE for api/all roles', () => {
+    expect(() =>
+      validateEnv({
+        DATABASE_URL: 'postgresql://clavis:replace-me@localhost:5432/clavis',
+        PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
+      }),
+    ).toThrow(/TOKEN_SIGNING_KEY_FILE/);
+    expect(() =>
+      validateEnv({
+        DATABASE_URL: 'postgresql://clavis:replace-me@localhost:5432/clavis',
+        PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
+        ROLE: 'api',
+      }),
+    ).toThrow(/TOKEN_SIGNING_KEY_FILE/);
+  });
+
+  it('allows worker-only roles without token keys', () => {
+    const env = validateEnv({
+      DATABASE_URL: 'postgresql://clavis:replace-me@localhost:5432/clavis',
+      PLATFORM_ROOT_KEY_FILE: '/run/secrets/platform-root-key',
+      ROLE: 'worker',
+    });
+    expect(env.ROLE).toBe('worker');
+    expect(env.TOKEN_SIGNING_KEY_FILE).toBeUndefined();
+  });
+
   it('fails closed when required values are missing or invalid', () => {
     expect(() => validateEnv({})).toThrow(/PLATFORM_ROOT_KEY_FILE/);
     expect(() => validateEnv({ ...baseEnv, PLATFORM_ROOT_KEY_FILE: '' })).toThrow(
       /PLATFORM_ROOT_KEY_FILE/,
-    );
-    expect(() => validateEnv({ ...baseEnv, AUTH_JWT_SECRET_FILE: '' })).toThrow(
-      /AUTH_JWT_SECRET_FILE/,
     );
     expect(() => validateEnv({ ...baseEnv, DATABASE_URL: 'mysql://localhost/db' })).toThrow(
       /DATABASE_URL/,

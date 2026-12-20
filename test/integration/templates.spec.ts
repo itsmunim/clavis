@@ -5,13 +5,12 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { PostgreSqlContainer, StartedPostgreSqlContainer } from '@testcontainers/postgresql';
-import { SignJWT } from 'jose';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDataSource } from '../../src/database/data-source-options.js';
-
-const authSecret = '0123456789abcdef0123456789abcdef0123456789abcdef';
+import { signAccessToken, writeTokenKeyFiles } from '../helpers/token-keys.js';
+import type { TokenKeyFiles } from '../helpers/token-keys.js';
 
 describe('Templates API (integration)', () => {
   let container: StartedPostgreSqlContainer;
@@ -20,6 +19,7 @@ describe('Templates API (integration)', () => {
   let api: () => request.Agent;
   let token: string;
   let secretDir: string;
+  let tokenKeys: TokenKeyFiles;
   let tenantId: string;
 
   beforeAll(async () => {
@@ -30,9 +30,8 @@ describe('Templates API (integration)', () => {
 
     secretDir = mkdtempSync(join(tmpdir(), 'clavis-templates-'));
     const rootKeyFile = join(secretDir, 'platform-root-key');
-    const authSecretFile = join(secretDir, 'auth-jwt-secret');
     writeFileSync(rootKeyFile, Buffer.alloc(32, 3).toString('base64'));
-    writeFileSync(authSecretFile, authSecret);
+    tokenKeys = writeTokenKeyFiles(secretDir);
 
     process.env.NODE_ENV = 'test';
     process.env.ROLE = 'api';
@@ -40,7 +39,7 @@ describe('Templates API (integration)', () => {
     process.env.DATABASE_URL = container.getConnectionUri();
     process.env.DATABASE_SSL = 'false';
     process.env.PLATFORM_ROOT_KEY_FILE = rootKeyFile;
-    process.env.AUTH_JWT_SECRET_FILE = authSecretFile;
+    process.env.TOKEN_SIGNING_KEY_FILE = tokenKeys.signingKeyFile;
     process.env.RATE_LIMIT_ENABLED = 'false';
 
     const { AppModule } = await import('../../src/app.module.js');
@@ -52,7 +51,8 @@ describe('Templates API (integration)', () => {
     app = nestApp;
     api = () => request(app.getHttpServer());
 
-    token = await new SignJWT({
+    token = await signAccessToken(tokenKeys.privateKey, {
+      subject: 'templates-test',
       scopes: [
         'tenant:create',
         'tenant:read',
@@ -63,12 +63,7 @@ describe('Templates API (integration)', () => {
         'template:manage',
       ],
       tenants: ['*'],
-    })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setSubject('templates-test')
-      .setIssuedAt()
-      .setExpirationTime('5m')
-      .sign(new Uint8Array(Buffer.from(authSecret)));
+    });
   });
 
   afterAll(async () => {

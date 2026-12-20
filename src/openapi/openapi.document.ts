@@ -65,6 +65,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
     },
     servers: [{ url: '/', description: 'Current Clavis deployment' }],
     tags: [
+      { name: 'API clients' },
       { name: 'Templates' },
       { name: 'Tenants' },
       { name: 'Secret groups' },
@@ -81,8 +82,13 @@ export function buildOpenApiDocument(): OpenAPIObject {
           scheme: 'bearer',
           bearerFormat: 'JWT',
           description:
-            'HS256 JWT signed with AUTH_JWT_SECRET_FILE. Claims: sub, scopes[], tenants[]. ' +
-            'In local development, generate it with ./scripts/generate-root-key.sh and paste the value from secrets/auth-jwt-token without a Bearer prefix.',
+            'Access token for API calls. Clavis-issued EdDSA JWT: obtain one from POST /api/v1/oauth/token with client credentials, or mint an operator token locally with ./scripts/generate-local-jwt.mjs (paste the value from secrets/local-token without a Bearer prefix). Claims: sub, scope, tenants[].',
+        },
+        clientBasicAuth: {
+          type: 'http',
+          scheme: 'basic',
+          description:
+            'API client credentials (client_id / client_secret) used only on POST /api/v1/oauth/token to obtain a short-lived access token.',
         },
       },
       parameters: {
@@ -496,6 +502,114 @@ export function buildOpenApiDocument(): OpenAPIObject {
             },
           },
         },
+        ApiClientCreate: {
+          type: 'object',
+          required: ['clientId', 'name', 'scopes', 'tenants'],
+          properties: {
+            clientId: {
+              type: 'string',
+              minLength: 3,
+              maxLength: 128,
+              pattern: '^[a-z0-9][a-z0-9._-]{2,127}$',
+              example: 'choreon-api',
+            },
+            name: { type: 'string', example: 'Choreon API' },
+            scopes: {
+              type: 'array',
+              items: { type: 'string' },
+              example: ['tenant:read', 'secret-group:read-metadata'],
+            },
+            tenants: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Tenant UUIDs, or ["*"] for all tenants.',
+              example: ['*'],
+            },
+          },
+        },
+        ApiClientUpdate: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            scopes: { type: 'array', items: { type: 'string' } },
+            tenants: { type: 'array', items: { type: 'string' } },
+            status: { type: 'string', enum: ['ACTIVE', 'DISABLED'] },
+            rotateSecret: {
+              type: 'boolean',
+              default: false,
+              description: 'Set true to rotate the client secret. The new secret is returned once.',
+            },
+          },
+        },
+        ApiClient: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            clientId: { type: 'string' },
+            name: { type: 'string' },
+            scopes: { type: 'array', items: { type: 'string' } },
+            tenants: { type: 'array', items: { type: 'string' } },
+            status: { type: 'string', enum: ['ACTIVE', 'DISABLED'] },
+            createdAt: { type: 'string', format: 'date-time' },
+            updatedAt: { type: 'string', format: 'date-time' },
+          },
+        },
+        ApiClientSecret: {
+          allOf: [
+            { $ref: '#/components/schemas/ApiClient' },
+            {
+              type: 'object',
+              properties: {
+                clientSecret: {
+                  type: 'string',
+                  description: 'Returned once at creation or rotation; stored only as a hash.',
+                },
+              },
+            },
+          ],
+        },
+        ApiClientList: {
+          type: 'object',
+          properties: {
+            items: { type: 'array', items: { $ref: '#/components/schemas/ApiClient' } },
+            pagination: {
+              type: 'object',
+              properties: {
+                limit: { type: 'integer' },
+                offset: { type: 'integer' },
+                total: { type: 'integer' },
+              },
+            },
+          },
+        },
+        OAuthTokenResponse: {
+          type: 'object',
+          properties: {
+            access_token: { type: 'string' },
+            token_type: { type: 'string', enum: ['bearer'] },
+            expires_in: { type: 'integer' },
+            scope: { type: 'string' },
+          },
+        },
+        Jwks: {
+          type: 'object',
+          properties: {
+            keys: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  kty: { type: 'string' },
+                  crv: { type: 'string' },
+                  x: { type: 'string' },
+                  kid: { type: 'string' },
+                  alg: { type: 'string' },
+                  use: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
       },
     },
     paths: {
@@ -532,6 +646,147 @@ export function buildOpenApiDocument(): OpenAPIObject {
           summary: 'Prometheus metrics',
           security: [],
           responses: { '200': { description: 'Prometheus exposition text' } },
+        },
+      },
+      '/api/v1/oauth/token': {
+        post: {
+          tags: ['API clients'],
+          summary: 'Obtain a short-lived access token (client credentials grant)',
+          security: [{ clientBasicAuth: [] }],
+          description:
+            'Authenticates with HTTP Basic auth (client_id/client_secret) ' +
+            'or a client_id/client_secret body. Returns an EdDSA-signed JWT with the client scopes and tenants. ' +
+            'Optionally request a subset with a space-separated scope parameter.',
+          responses: {
+            '200': jsonResponse('Access token issued', {
+              $ref: '#/components/schemas/OAuthTokenResponse',
+            }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '429': errorResponse,
+            '503': errorResponse,
+          },
+        },
+      },
+      '/.well-known/jwks.json': {
+        get: {
+          tags: ['API clients'],
+          summary: 'Public signing keys for verifying Clavis-issued access tokens',
+          security: [],
+          responses: {
+            '200': jsonResponse('JSON Web Key Set', { $ref: '#/components/schemas/Jwks' }),
+            '503': errorResponse,
+          },
+        },
+      },
+      '/api/v1/clients': {
+        post: {
+          tags: ['API clients'],
+          summary: 'Register an API client',
+          requestBody: jsonBody({ $ref: '#/components/schemas/ApiClientCreate' }, {
+            clientId: 'choreon-api',
+            name: 'Choreon API',
+            scopes: ['tenant:read', 'secret-group:read-metadata'],
+            tenants: ['*'],
+          }),
+          responses: {
+            '201': jsonResponse('Client created; secret is returned once', {
+              $ref: '#/components/schemas/ApiClientSecret',
+            }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
+          },
+        },
+        get: {
+          tags: ['API clients'],
+          summary: 'List API clients',
+          parameters: [
+            {
+              name: 'limit',
+              in: 'query',
+              schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              schema: { type: 'integer', minimum: 0, default: 0 },
+            },
+          ],
+          responses: {
+            '200': jsonResponse('API clients', { $ref: '#/components/schemas/ApiClientList' }),
+            '401': errorResponse,
+            '403': errorResponse,
+          },
+        },
+      },
+      '/api/v1/clients/{clientId}': {
+        get: {
+          tags: ['API clients'],
+          summary: 'Get an API client',
+          parameters: [
+            {
+              name: 'clientId',
+              in: 'path',
+              required: true,
+              description: 'Public client identifier',
+              schema: { type: 'string' },
+            },
+          ],
+          responses: {
+            '200': jsonResponse('API client', { $ref: '#/components/schemas/ApiClient' }),
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+        patch: {
+          tags: ['API clients'],
+          summary: 'Update an API client (scopes, tenants, status, secret rotation)',
+          parameters: [
+            {
+              name: 'clientId',
+              in: 'path',
+              required: true,
+              description: 'Public client identifier',
+              schema: { type: 'string' },
+            },
+          ],
+          requestBody: jsonBody({ $ref: '#/components/schemas/ApiClientUpdate' }, {
+            status: 'DISABLED',
+          }),
+          responses: {
+            '200': jsonResponse('Updated API client', {
+              oneOf: [
+                { $ref: '#/components/schemas/ApiClient' },
+                { $ref: '#/components/schemas/ApiClientSecret' },
+              ],
+            }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
+        },
+        delete: {
+          tags: ['API clients'],
+          summary: 'Delete an API client',
+          parameters: [
+            {
+              name: 'clientId',
+              in: 'path',
+              required: true,
+              description: 'Public client identifier',
+              schema: { type: 'string' },
+            },
+          ],
+          responses: {
+            '204': { description: 'Deleted' },
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+          },
         },
       },
       '/api/v1/templates': {

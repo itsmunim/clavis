@@ -50,16 +50,16 @@ export class AppConfigService {
     return this.get('PLATFORM_ROOT_KEY_FILE');
   }
 
-  get authJwtSecretFile(): string {
-    return this.get('AUTH_JWT_SECRET_FILE');
+  get tokenSigningKeyFile(): string | undefined {
+    return this.config.get<string>('TOKEN_SIGNING_KEY_FILE');
   }
 
-  get authJwtIssuer(): string | undefined {
-    return this.config.get<string>('AUTH_JWT_ISSUER');
+  get tokenPublicKeyFile(): string | undefined {
+    return this.config.get<string>('TOKEN_PUBLIC_KEY_FILE');
   }
 
-  get authJwtAudience(): string | undefined {
-    return this.config.get<string>('AUTH_JWT_AUDIENCE');
+  get clientAccessTokenTtlSeconds(): number {
+    return this.config.get<number>('CLIENT_ACCESS_TOKEN_TTL_SECONDS') ?? 900;
   }
 
   get rateLimitEnabled(): boolean {

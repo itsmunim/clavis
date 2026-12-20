@@ -6,7 +6,6 @@ import { RequestMethod } from '@nestjs/common';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { SignJWT } from 'jose';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PayloadCryptoService } from '../../src/crypto/payload-crypto.service.js';
@@ -22,21 +21,21 @@ import {
   InMemoryTenantKeyMaterialStore,
   createTenantKeyInStore,
 } from '../helpers/tenant-key.helpers.js';
-
-const authSecret = '0123456789abcdef0123456789abcdef0123456789abcdef';
+import { signAccessToken, writeTokenKeyFiles } from '../helpers/token-keys.js';
+import type { TokenKeyFiles } from '../helpers/token-keys.js';
 
 describe('Decrypt-only runtime profile (integration)', () => {
   let app: INestApplication;
   let api: () => request.Agent;
   let token: string;
   let secretDir: string;
+  let tokenKeys: TokenKeyFiles;
 
   beforeAll(async () => {
     secretDir = mkdtempSync(join(tmpdir(), 'clavis-decrypt-only-'));
     const rootKeyFile = join(secretDir, 'platform-root-key');
-    const authSecretFile = join(secretDir, 'auth-jwt-secret');
     writeFileSync(rootKeyFile, Buffer.alloc(32, 7).toString('base64'));
-    writeFileSync(authSecretFile, authSecret);
+    tokenKeys = writeTokenKeyFiles(secretDir);
 
     process.env.NODE_ENV = 'test';
     process.env.RUNTIME_PROFILE = 'decrypt-only';
@@ -48,7 +47,7 @@ describe('Decrypt-only runtime profile (integration)', () => {
     delete process.env.DATABASE_USERNAME;
     delete process.env.DATABASE_DBNAME;
     process.env.PLATFORM_ROOT_KEY_FILE = rootKeyFile;
-    process.env.AUTH_JWT_SECRET_FILE = authSecretFile;
+    process.env.TOKEN_PUBLIC_KEY_FILE = tokenKeys.publicKeyFile;
 
     const { DecryptOnlyAppModule } = await import('../../src/app.module.js');
     const moduleRef = await Test.createTestingModule({
@@ -67,15 +66,11 @@ describe('Decrypt-only runtime profile (integration)', () => {
     app = nestApp;
     api = () => request(app.getHttpServer());
 
-    token = await new SignJWT({
+    token = await signAccessToken(tokenKeys.privateKey, {
+      subject: 'decrypt-only-test',
       scopes: ['secret-group:read-plaintext'],
       tenants: ['*'],
-    })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setSubject('decrypt-only-test')
-      .setIssuedAt()
-      .setExpirationTime('5m')
-      .sign(new Uint8Array(Buffer.from(authSecret)));
+    });
   });
 
   afterAll(async () => {
