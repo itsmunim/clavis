@@ -20,6 +20,7 @@ import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
   'aggregateId',
   'createdAt',
 ])
+@Index('outbox_events_depends_on_event_idx', ['dependsOnEventId'])
 @Check(
   'outbox_events_status_check',
   "status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'DEAD')",
@@ -47,6 +48,13 @@ export class OutboxEventEntity {
 
   @Column({ type: 'jsonb', default: {} })
   payload!: Record<string, unknown>;
+
+  @ForeignKey(() => OutboxEventEntity, 'id', {
+    name: 'outbox_events_depends_on_event_id_fkey',
+    onDelete: 'RESTRICT',
+  })
+  @Column({ type: 'uuid', name: 'depends_on_event_id', nullable: true })
+  dependsOnEventId!: string | null;
 
   @Column({ type: 'timestamptz', name: 'created_at', default: () => 'now()' })
   createdAt!: Date;

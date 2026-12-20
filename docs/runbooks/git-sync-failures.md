@@ -45,7 +45,11 @@
     -H "Authorization: Bearer $TOKEN"
   ```
 
-- The worker compares remote content before writing, so re-syncing is idempotent.
+- The worker compares remote content before writing, so re-syncing is idempotent
+  for active and retained deleted groups.
+- Rewrap-generated secret-group events wait for their tenant key-rotation
+  projection. If `tenant.yaml` is `DEAD`, resolve that event before the
+  dependent group documents can publish.
 - Paused destinations are skipped; resume by patching `status=ACTIVE`.
 - If a deletion was projected with `DELETE` and must be restored, restore the
   secret group and run a manual sync; Git history retains the prior commit.

@@ -6,4 +6,10 @@ export interface EnqueueOutboxInput {
   tenantId: string;
   eventType: string;
   payload: Record<string, unknown>;
+  dependsOnEventId?: string | null;
+}
+
+export interface OutboxEnqueueResult {
+  enqueued: boolean;
+  eventId: string | null;
 }

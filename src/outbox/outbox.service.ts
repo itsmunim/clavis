@@ -1,12 +1,15 @@
 import { Injectable } from '@nestjs/common';
-import type { EnqueueOutboxInput } from '../types/index.js';
+import type { EnqueueOutboxInput, OutboxEnqueueResult } from '../types/index.js';
 import { randomUUID } from 'node:crypto';
 import { EntityManager, QueryDeepPartialEntity } from 'typeorm';
 import { OutboxEventEntity } from './entities/outbox-event.entity.js';
 
 @Injectable()
 export class OutboxService {
-  async enqueue(manager: EntityManager, input: EnqueueOutboxInput): Promise<boolean> {
+  async enqueue(
+    manager: EntityManager,
+    input: EnqueueOutboxInput,
+  ): Promise<OutboxEnqueueResult> {
     const destinations: unknown[] = await manager.query(
       `SELECT 1
          FROM tenants t
@@ -17,16 +20,18 @@ export class OutboxService {
       [input.tenantId],
     );
     if (destinations.length === 0) {
-      return false;
+      return { enqueued: false, eventId: null };
     }
     const now = new Date();
+    const eventId = randomUUID();
     await manager.getRepository(OutboxEventEntity).insert({
-      id: randomUUID(),
+      id: eventId,
       aggregateType: input.aggregateType,
       aggregateId: input.aggregateId,
       tenantId: input.tenantId,
       eventType: input.eventType,
       payload: input.payload,
+      dependsOnEventId: input.dependsOnEventId ?? null,
       createdAt: now,
       availableAt: now,
       status: 'PENDING',
@@ -36,6 +41,6 @@ export class OutboxService {
       lastErrorCode: null,
       completedAt: null,
     } as unknown as QueryDeepPartialEntity<OutboxEventEntity>);
-    return true;
+    return { enqueued: true, eventId };
   }
 }

@@ -29,6 +29,7 @@ export interface RotationJobRow {
   skipped: number;
   last_error_summary: string | null;
   created_by: string | null;
+  tenant_projection_event_id: string | null;
   created_at: Date | string;
   started_at: Date | string | null;
   completed_at: Date | string | null;
@@ -94,6 +95,7 @@ export interface RotationClaimedJobRow {
   tenant_id: string;
   target_kek_version: number;
   created_by: string | null;
+  tenant_projection_event_id: string | null;
   completed_at: Date | null;
 }
 

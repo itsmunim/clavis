@@ -92,7 +92,8 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
                 updated_at = now()
            FROM next_job
           WHERE j.id = next_job.id
-         RETURNING j.id, j.tenant_id, j.target_kek_version, j.created_by, j.completed_at`,
+         RETURNING j.id, j.tenant_id, j.target_kek_version, j.created_by,
+                   j.tenant_projection_event_id, j.completed_at`,
       );
       const job = updateReturningRows<RotationClaimedJobRow>(claimedResult)[0];
       if (!job) {
@@ -209,6 +210,7 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
             aggregateId: item.secret_group_id,
             tenantId: item.tenant_id,
             eventType: 'SECRET_GROUP_UPDATED',
+            dependsOnEventId: job.tenant_projection_event_id,
             payload: {
               secretGroupId: item.secret_group_id,
               revision: Number(group.revision),

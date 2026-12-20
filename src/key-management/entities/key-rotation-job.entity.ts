@@ -8,12 +8,16 @@ import {
 } from 'typeorm';
 import type { RotationJobStatus } from '../../types/index.js';
 import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
+import { OutboxEventEntity } from '../../outbox/entities/outbox-event.entity.js';
 
 @Entity({ name: 'key_rotation_jobs' })
 @Index('key_rotation_jobs_tenant_status_idx', [
   'tenantId',
   'status',
   'createdAt',
+])
+@Index('key_rotation_jobs_tenant_projection_event_idx', [
+  'tenantProjectionEventId',
 ])
 @Check(
   'key_rotation_jobs_target_kek_version_check',
@@ -68,6 +72,17 @@ export class KeyRotationJobEntity {
 
   @Column({ type: 'text', name: 'created_by', nullable: true })
   createdBy!: string | null;
+
+  @ForeignKey(() => OutboxEventEntity, 'id', {
+    name: 'key_rotation_jobs_tenant_projection_event_id_fkey',
+    onDelete: 'RESTRICT',
+  })
+  @Column({
+    type: 'uuid',
+    name: 'tenant_projection_event_id',
+    nullable: true,
+  })
+  tenantProjectionEventId!: string | null;
 
   @Column({ type: 'timestamptz', name: 'created_at', default: () => 'now()' })
   createdAt!: Date;

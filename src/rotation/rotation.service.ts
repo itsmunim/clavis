@@ -292,16 +292,32 @@ export class RotationService {
         throw new ConflictException('Key version is still referenced by secret groups');
       }
 
-      const unfinishedGitEvents: Array<{ status: string; count: string }> = await manager.query(
-        `SELECT status, count(*)::text AS count
-           FROM outbox_events
-          WHERE tenant_id = $1
-            AND aggregate_type = 'secret_group'
-            AND status <> 'COMPLETED'
-          GROUP BY status`,
-        [tenantId],
-      );
-      const gitProjection = toGitProjectionCounts(unfinishedGitEvents);
+      const unfinishedSecretGroupEvents: Array<{ status: string; count: string }> =
+        await manager.query(
+          `SELECT status, count(*)::text AS count
+             FROM outbox_events
+            WHERE tenant_id = $1
+              AND aggregate_type = 'secret_group'
+              AND status <> 'COMPLETED'
+            GROUP BY status`,
+          [tenantId],
+        );
+      const latestTenantProjection: Array<{ status: string; count: string }> =
+        await manager.query(
+          `SELECT status, '1'::text AS count
+             FROM outbox_events
+            WHERE tenant_id = $1
+              AND aggregate_type = 'tenant'
+              AND event_type = 'TENANT_UPDATED'
+              AND payload->>'change' = 'key_rotated'
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1`,
+          [tenantId],
+        );
+      const gitProjection = toGitProjectionCounts([
+        ...unfinishedSecretGroupEvents,
+        ...latestTenantProjection,
+      ]);
       if (gitProjection.pending + gitProjection.processing + gitProjection.dead > 0) {
         throw new ConflictException({
           statusCode: HttpStatus.CONFLICT,
@@ -426,9 +442,10 @@ export class RotationService {
       await this.dataSource.query(
         `SELECT status, count(*)::text AS count
            FROM outbox_events
-          WHERE tenant_id = $1 AND payload->>'jobId' = $2
+          WHERE tenant_id = $1
+            AND (payload->>'jobId' = $2 OR id = $3)
           GROUP BY status`,
-        [tenantId, jobId],
+        [tenantId, jobId, job.tenant_projection_event_id],
       );
     return this.toJobResponse(job, toGitProjectionCounts(projectionRows));
   }
@@ -454,11 +471,17 @@ export class RotationService {
     );
     const jobId = randomUUID();
     const now = new Date();
+    const tenantProjectionEventId = await this.findTenantProjectionEventId(
+      manager,
+      input.tenantId,
+      input.targetKekVersion,
+    );
     await manager.query(
       `INSERT INTO key_rotation_jobs
          (id, tenant_id, target_kek_version, source_versions, status, total,
-          processed, succeeded, failed, skipped, created_by, created_at, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, 'QUEUED', $5, 0, 0, 0, 0, $6, $7, $7)`,
+          processed, succeeded, failed, skipped, created_by,
+          tenant_projection_event_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, 'QUEUED', $5, 0, 0, 0, 0, $6, $8, $7, $7)`,
       [
         jobId,
         input.tenantId,
@@ -467,6 +490,7 @@ export class RotationService {
         groups.length,
         input.principal.subject,
         now,
+        tenantProjectionEventId,
       ],
     );
     for (const group of groups) {
@@ -506,12 +530,34 @@ export class RotationService {
     return { jobId, sourceVersions, total: groups.length };
   }
 
-  private async findTenant(tenantId: string): Promise<RotationTenantRow | null> {
+  private async findTenant(
+    tenantId: string,
+  ): Promise<RotationTenantRow | null> {
     const rows: RotationTenantRow[] = await this.dataSource.query(
       `SELECT id, status, active_kek_version FROM tenants WHERE id = $1`,
       [tenantId],
     );
     return rows[0] ?? null;
+  }
+
+  private async findTenantProjectionEventId(
+    manager: EntityManager,
+    tenantId: string,
+    targetKekVersion: number,
+  ): Promise<string | null> {
+    const rows: Array<{ id: string }> = await manager.query(
+      `SELECT id
+         FROM outbox_events
+        WHERE tenant_id = $1
+          AND aggregate_type = 'tenant'
+          AND event_type = 'TENANT_UPDATED'
+          AND payload->>'change' = 'key_rotated'
+          AND payload->>'activeKekVersion' = $2::text
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1`,
+      [tenantId, targetKekVersion],
+    );
+    return rows[0]?.id ?? null;
   }
 
   private async lockTenant(manager: EntityManager, tenantId: string): Promise<RotationTenantRow> {
