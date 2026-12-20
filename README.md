@@ -128,6 +128,102 @@ future extensions.
 
 ## Quick start
 
+### Using the prebuilt image
+
+Everything below uses the published image; no Node.js or clone needed. One
+`ROLE=all` container serves the API and runs the background workers.
+
+```sh
+mkdir clavis-quickstart && cd clavis-quickstart
+
+# 1. Generate all keys and the operator token (runs inside the image)
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD/secrets:/secrets" \
+  ghcr.io/itsmunim/clavis:latest \
+  node scripts/generate-keys.mjs /secrets
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$PWD/secrets:/secrets" \
+  -e TOKEN_SIGNING_KEY_FILE=/secrets/token-signing-key \
+  -e LOCAL_TOKEN_FILE=/secrets/local-token \
+  ghcr.io/itsmunim/clavis:latest \
+  node scripts/generate-local-jwt.mjs
+
+# 2. Start PostgreSQL
+docker network create clavis
+docker run -d --name clavis-db --network clavis \
+  -e POSTGRES_USER=clavis \
+  -e POSTGRES_PASSWORD=replace-me \
+  -e POSTGRES_DB=clavis \
+  -v clavis-pgdata:/var/lib/postgresql/data \
+  postgres:16-alpine
+
+# 3. Apply database migrations
+docker run --rm --network clavis \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/secrets:/run/secrets:ro" \
+  -e DATABASE_HOST=clavis-db \
+  -e DATABASE_USERNAME=clavis \
+  -e DATABASE_PASSWORD=replace-me \
+  -e DATABASE_DBNAME=clavis \
+  ghcr.io/itsmunim/clavis:latest \
+  node dist/database/migrate.js up
+
+# 4. Run Clavis
+docker run -d --name clavis --network clavis -p 3000:3000 \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/secrets:/run/secrets:ro" \
+  -e ROLE=all \
+  -e DATABASE_HOST=clavis-db \
+  -e DATABASE_USERNAME=clavis \
+  -e DATABASE_PASSWORD=replace-me \
+  -e DATABASE_DBNAME=clavis \
+  -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
+  -e TOKEN_SIGNING_KEY_FILE=/run/secrets/token-signing-key \
+  -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
+  ghcr.io/itsmunim/clavis:latest
+
+curl -fsS http://localhost:3000/health/ready
+```
+
+### 5. Register your first API client and call the API
+
+Every API call needs a Bearer token. The operator token generated in step 1
+(`secrets/local-token`) is the bootstrap credential:
+
+```sh
+# Register a client — the secret in the response is shown only once
+curl -fsS http://localhost:3000/api/v1/clients \
+  -H "Authorization: Bearer $(cat secrets/local-token)" \
+  -H 'Content-Type: application/json' \
+  --data '{
+    "clientId": "my-service",
+    "name": "My service",
+    "scopes": ["tenant:create", "secret-group:create", "secret-group:read-metadata"],
+    "tenants": ["*"]
+  }'
+
+# Exchange the client credentials for a short-lived access token
+CLIENT_SECRET="clsk_..."
+curl -fsS http://localhost:3000/api/v1/oauth/token \
+  -u "my-service:$CLIENT_SECRET" \
+  --data 'grant_type=client_credentials'
+
+# Use the returned access_token to call the API
+ACCESS_TOKEN="eyJ..."
+curl -fsS http://localhost:3000/api/v1/tenants \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"name": "acme"}'
+```
+
+Swagger UI is at `http://localhost:3000/docs`. To stop:
+`docker rm -f clavis clavis-db && docker network rm clavis`. For production
+topologies (separate `ROLE=api` and `ROLE=worker` containers, health checks,
+key handling) see [Deployment](#deployment); for transport hardening see
+[Securing deployments](#securing-deployments).
+
+### Local development
+
 ```sh
 ./scripts/generate-root-key.sh
 docker compose up -d db
@@ -629,8 +725,7 @@ the GitHub Releases API. The next release starts from the latest GitHub release,
 not from `package.json`.
 
 Generate the key files once. `generate-root-key.sh` writes the platform root
-key, Ed25519 token keys, the Git credential key, and a local Swagger bearer
-token:
+key, Ed25519 token keys, the Git credential key, and a local operator token:
 
 ```sh
 mkdir -p secrets
