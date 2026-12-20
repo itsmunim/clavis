@@ -1,4 +1,4 @@
-import { IsIn, IsObject, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class RenderKubernetesSecretDto {
   @IsObject()
@@ -18,6 +18,11 @@ export class RenderKubernetesSecretDto {
   @IsOptional()
   @IsString()
   type?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(16384)
+  outputTemplate?: string;
 
   @IsOptional()
   @IsIn(['json', 'yaml'])

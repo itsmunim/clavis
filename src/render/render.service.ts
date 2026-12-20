@@ -4,7 +4,7 @@ import {
   Injectable,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { stringify as stringifyYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import type {
   AuthPrincipal,
   EncryptedSecretGroupConfig,
@@ -21,6 +21,8 @@ import {
   validateKubernetesSecretType,
   validateSecretData,
 } from '../common/validation/validation.js';
+import { GitSyncError } from '../git-sync/git-sync.error.js';
+import { renderTemplate } from '../git-sync/template/template-engine.js';
 import { CryptoError } from '../crypto/crypto.error.js';
 import { PayloadCryptoService } from '../crypto/payload-crypto.service.js';
 import { KeyProviderError } from '../key-management/key-provider.error.js';
@@ -80,10 +82,28 @@ export class RenderService {
     const format = dto.format ?? 'json';
 
     const manifest = buildKubernetesSecretManifest({ data, name, namespace, type });
-    if (format === 'yaml') {
-      return { format, manifest, yaml: stringifyYaml(manifest) };
+    if (dto.outputTemplate === undefined) {
+      if (format === 'yaml') {
+        return { format, manifest, yaml: stringifyYaml(manifest) };
+      }
+      return { format, manifest };
     }
-    return { format, manifest };
+
+    const rendered = this.renderTemplateManifest({
+      template: dto.outputTemplate,
+      format,
+      data,
+      encodedData: manifest.data,
+      name,
+      namespace,
+      type,
+      tenant: tenant.metadata,
+      secretGroup: secretGroup.metadata,
+    });
+    if (format === 'yaml') {
+      return { format, manifest: rendered.manifest, yaml: rendered.yaml };
+    }
+    return { format, manifest: rendered.manifest };
   }
 
   private async decrypt(
@@ -175,6 +195,52 @@ export class RenderService {
         );
       }
       throw error;
+    }
+  }
+
+  private renderTemplateManifest(input: {
+    template: string;
+    format: 'json' | 'yaml';
+    data: Record<string, string>;
+    encodedData: Record<string, string>;
+    name: string;
+    namespace: string;
+    type: string;
+    tenant: Record<string, unknown>;
+    secretGroup: Record<string, unknown>;
+  }): { manifest: Record<string, unknown>; yaml?: string } {
+    const context = {
+      apiVersion: 'v1',
+      kind: 'Secret',
+      name: input.name,
+      namespace: input.namespace,
+      type: input.type,
+      metadata: { name: input.name, namespace: input.namespace },
+      data: input.encodedData,
+      plaintext: input.data,
+      tenant: input.tenant,
+      secretGroup: input.secretGroup,
+    };
+
+    try {
+      const rendered = renderTemplate(input.template, context);
+      const parsed =
+        input.format === 'json' ? JSON.parse(rendered) : parseYaml(rendered);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new GitSyncError(
+          'INVALID_RENDERED_OUTPUT',
+          'Rendered template output must be an object',
+        );
+      }
+      const manifest = parsed as Record<string, unknown>;
+      return input.format === 'yaml'
+        ? { manifest, yaml: rendered }
+        : { manifest };
+    } catch (error) {
+      if (error instanceof GitSyncError) {
+        throw new BadRequestException(`${error.code}: ${error.message}`);
+      }
+      throw new BadRequestException('Rendered template output is invalid');
     }
   }
 }
