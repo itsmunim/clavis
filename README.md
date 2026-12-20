@@ -709,6 +709,11 @@ this repository:
 docker pull ghcr.io/itsmunim/clavis:latest
 ```
 
+If the pull fails with `403 Forbidden`, the container package is private.
+Either make it public once (GitHub → Packages → clavis → Package settings →
+Change visibility → Public) or authenticate with
+`docker login ghcr.io` using a token with the `read:packages` scope.
+
 ### Releases
 
 Releases are created from the single CI workflow:
