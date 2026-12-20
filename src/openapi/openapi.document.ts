@@ -1287,6 +1287,8 @@ export function buildOpenApiDocument(): OpenAPIObject {
         post: {
           tags: ['Git destinations'],
           summary: 'Create a Git destination',
+          description:
+            'Destinations are unique by provider, repository owner/group, repository name, and branch.',
           requestBody: jsonBody({ $ref: '#/components/schemas/GitDestinationCreate' }, {
             provider: 'GITLAB',
             displayName: 'prod config repo',

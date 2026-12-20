@@ -232,7 +232,7 @@ export class GitDestinationsService {
       });
     } catch (error) {
       if (isUniqueViolation(error)) {
-        throw new ConflictException('Git destination already exists for this repository');
+        throw new ConflictException('Git destination already exists for this repository and branch');
       }
       throw error;
     }
@@ -330,7 +330,7 @@ export class GitDestinationsService {
       await this.repository.update(id, updates);
     } catch (error) {
       if (isUniqueViolation(error)) {
-        throw new ConflictException('Git destination already exists for this repository');
+        throw new ConflictException('Git destination already exists for this repository and branch');
       }
       throw error;
     }

@@ -444,6 +444,25 @@ describe('Key rotation and Git sync (integration)', () => {
       .expect(409);
     expect(duplicate.body.message).toContain('already exists');
 
+    const otherBranch = await api()
+      .post('/api/v1/git-destinations')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        provider: 'GITHUB',
+        displayName: 'staging config repo branch',
+        repositoryOwnerOrGroup: 'acme',
+        repositoryName: 'config',
+        apiBaseUrl: fakeGitHub.url,
+        branch: 'staging',
+        accessToken: fakeGitHub.token,
+      })
+      .expect(201);
+    expect(otherBranch.body.branch).toBe('staging');
+    await api()
+      .delete(`/api/v1/git-destinations/${otherBranch.body.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(204);
+
     const listed = await api()
       .get('/api/v1/git-destinations')
       .set('Authorization', `Bearer ${token}`)

@@ -16,7 +16,7 @@ import type {
 @Entity({ name: 'git_destinations' })
 @Unique(
   'git_destinations_repository_unique',
-  ['provider', 'repositoryOwnerOrGroup', 'repositoryName'],
+  ['provider', 'repositoryOwnerOrGroup', 'repositoryName', 'branch'],
 )
 @Index('git_destinations_created_idx', ['createdAt'])
 @Check('git_destinations_provider_check', "provider IN ('GITHUB', 'GITLAB')")

@@ -232,7 +232,7 @@ docker network rm clavis
 To use GitOps delivery:
 
 1. Create a Git destination with `POST /api/v1/git-destinations`.
-2. Provide a Git provider credential and configure the destination repository.
+2. Provide a Git provider credential and configure the destination repository and branch. Destinations are unique per provider, repository, and branch, so the same repository can be used on multiple branches.
 3. Link a tenant to the destination using `gitDestinationId`.
 4. Configure the tenant and secret groups with their desired projection paths and file formats.
 5. Test the destination, then trigger a sync or let the outbox worker process changes.
