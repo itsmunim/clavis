@@ -13,9 +13,14 @@ const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
 const SCRYPT_KEY_LENGTH = 64;
 const SCRYPT_SALT_LENGTH = 16;
 const SECRET_RANDOM_BYTES = 32;
+const CLIENT_ID_RANDOM_BYTES = 12;
 const HASH_FORMAT = 'scrypt';
 
 export type GeneratedClientSecret = { plaintext: string; hash: string };
+
+export function generateClientId(): string {
+  return `cl_${randomBytes(CLIENT_ID_RANDOM_BYTES).toString('hex')}`;
+}
 
 export async function generateClientSecret(): Promise<GeneratedClientSecret> {
   const plaintext = `clsk_${randomBytes(SECRET_RANDOM_BYTES).toString('base64url')}`;

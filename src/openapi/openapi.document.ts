@@ -504,15 +504,8 @@ export function buildOpenApiDocument(): OpenAPIObject {
         },
         ApiClientCreate: {
           type: 'object',
-          required: ['clientId', 'name', 'scopes', 'tenants'],
+          required: ['name', 'scopes', 'tenants'],
           properties: {
-            clientId: {
-              type: 'string',
-              minLength: 3,
-              maxLength: 128,
-              pattern: '^[a-z0-9][a-z0-9._-]{2,127}$',
-              example: 'choreon-api',
-            },
             name: { type: 'string', example: 'Choreon API' },
             scopes: {
               type: 'array',
@@ -545,7 +538,11 @@ export function buildOpenApiDocument(): OpenAPIObject {
           type: 'object',
           properties: {
             id: { type: 'string', format: 'uuid' },
-            clientId: { type: 'string' },
+            clientId: {
+              type: 'string',
+              readOnly: true,
+              description: 'Server-generated public client identifier (prefix "cl_").',
+            },
             name: { type: 'string' },
             scopes: { type: 'array', items: { type: 'string' } },
             tenants: { type: 'array', items: { type: 'string' } },
@@ -684,7 +681,6 @@ export function buildOpenApiDocument(): OpenAPIObject {
           tags: ['API clients'],
           summary: 'Register an API client',
           requestBody: jsonBody({ $ref: '#/components/schemas/ApiClientCreate' }, {
-            clientId: 'choreon-api',
             name: 'Choreon API',
             scopes: ['tenant:read', 'secret-group:read-metadata'],
             tenants: ['*'],

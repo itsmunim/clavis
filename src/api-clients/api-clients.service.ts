@@ -17,6 +17,7 @@ import type {
   UpdateApiClientInput,
 } from '../types/index.js';
 import {
+  generateClientId,
   generateClientSecret,
   newApiClientRowId,
   verifyClientSecret,
@@ -42,7 +43,7 @@ export class ApiClientsService {
   ) {}
 
   async create(input: CreateApiClientInput): Promise<ApiClientSecretResponse> {
-    const clientId = this.validateClientId(input.dto.clientId);
+    const clientId = generateClientId();
     const name = this.validateName(input.dto.name);
     const scopes = this.validateScopes(input.dto.scopes);
     const tenants = this.validateTenants(input.dto.tenants);

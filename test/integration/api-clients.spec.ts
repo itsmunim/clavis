@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { INestApplication, RequestMethod } from '@nestjs/common';
+import { INestApplication, RequestMethod, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { PostgreSqlContainer, StartedPostgreSqlContainer } from '@testcontainers/postgresql';
@@ -46,6 +46,9 @@ describe('API client credentials (integration)', () => {
     const nestApp = moduleRef.createNestApplication<NestExpressApplication>();
     nestApp.useBodyParser('json', { limit: '2mb' });
     nestApp.useBodyParser('urlencoded', { limit: '2mb', extended: true });
+    nestApp.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+    );
     nestApp.setGlobalPrefix('api/v1', {
       exclude: [
         { path: 'health/live', method: RequestMethod.GET },
@@ -90,23 +93,35 @@ describe('API client credentials (integration)', () => {
     return `Basic ${Buffer.from(`${client}:${secret}`).toString('base64')}`;
   }
 
-  it('registers an API client and returns the secret once', async () => {
+  it('registers an API client with a generated clientId and returns the secret once', async () => {
     const created = await api()
       .post('/api/v1/clients')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
-        clientId: 'choreon-api',
         name: 'Choreon API',
         scopes: ['tenant:create', 'tenant:read', 'secret-group:create'],
         tenants: ['*'],
       })
       .expect(201);
 
-    expect(created.body.clientId).toBe('choreon-api');
+    expect(created.body.clientId).toMatch(/^cl_[0-9a-f]{24}$/);
     expect(created.body.clientSecret.startsWith('clsk_')).toBe(true);
     expect(JSON.stringify(created.body)).not.toContain('scrypt$');
     clientId = created.body.clientId;
     clientSecret = created.body.clientSecret;
+  });
+
+  it('rejects caller-supplied clientId because it is server-generated', async () => {
+    await api()
+      .post('/api/v1/clients')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        clientId: 'my-service',
+        name: 'My service',
+        scopes: ['tenant:read'],
+        tenants: ['*'],
+      })
+      .expect(400);
   });
 
   it('issues an access token via Basic auth and uses it on the API', async () => {
