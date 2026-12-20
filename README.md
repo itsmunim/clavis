@@ -9,155 +9,122 @@
 
 # Clavis
 
-**Clavis** is Latin for _key_. Clavis is a small, opinionated, multi-tenant
-secret manager for Kubernetes.
+**Clavis** (Latin for “key”) is a small, multi-tenant secret manager built for Kubernetes.
 
-- Secret groups are encrypted in PostgreSQL.
-- Tenants and secret groups can be projected to Git as encrypted documents.
-- Secret groups can be rendered as Kubernetes Secrets from PostgreSQL.
-- The same Git documents can be reverse-rendered into a Kubernetes Secret
-  without database access.
-- One process can run as `ROLE=all`, `ROLE=api`, or `ROLE=worker`.
+It gives applications and teams one place to manage secrets, while supporting two ways to deliver them:
 
-The security model is deliberately simple: one 32-byte platform root key wraps
-tenant KEKs, tenant KEKs wrap per-secret-group DEKs, and DEKs encrypt payloads
-with AES-256-GCM. A future KMS adapter can replace the root-key provider without
-changing the API.
+- **Direct delivery:** store secrets in PostgreSQL and render them as Kubernetes Secrets when needed.
+- **GitOps delivery:** project encrypted secret documents into Git, then decrypt and render them at deployment time. The GitOps renderer does not need database access.
 
-## Table of contents
+Clavis is designed to be straightforward to operate: PostgreSQL is the source of truth, secret values are encrypted before storage, and the API and background workers can run together or scale independently.
 
-- [Overview](#overview)
-- [Features](#features)
-- [Quick start](#quick-start)
-- [Configuration](#configuration)
-- [Authentication](#authentication)
-- [API](#api)
-  - [Templates](#templates)
-  - [Git projection](#git-projection)
-  - [Reverse rendering](#reverse-rendering)
-  - [Key rotation](#key-rotation)
-- [Architecture](#architecture)
-- [Deployment](#deployment)
-  - [Securing deployments](#securing-deployments)
-- [Development](#development)
-- [Security](#security)
-  - [Security audit](#security-audit)
-  - [Security notes](#security-notes)
+## Why Clavis?
 
-## Overview
+Clavis focuses on a few practical capabilities:
 
-Clavis has one authoritative encrypted store (PostgreSQL) and two delivery
-modes for Kubernetes Secrets:
+- **Group related values.** Store values such as a database username and password together as one secret group.
+- **Encrypt at rest.** Secret values are encrypted with AES-256-GCM before being stored in PostgreSQL.
+- **Support GitOps safely.** Git receives encrypted documents, not plaintext secrets or unwrapped encryption keys.
+- **Render Kubernetes Secrets.** Produce standard Kubernetes Secret manifests directly from the database or from committed encrypted Git documents.
+- **Separate access by tenant.** API clients receive explicit scopes and tenant permissions.
+- **Rotate encryption keys.** Rotate tenant keys and rewrap secret-group keys asynchronously.
+- **Scale independently.** Run the API and workers as separate processes, and add worker replicas as needed.
 
-- **Without GitOps (direct):** render the Kubernetes Secret from PostgreSQL.
-- **With GitOps:** project encrypted documents to Git, then reverse-render those
-  committed documents without database access.
+Clavis is not a general-purpose secrets platform with a large plugin ecosystem. It is an opinionated service for managing encrypted secret groups and delivering them to Kubernetes workloads.
 
-### Normal operation: direct and GitOps delivery
+## How it works
+
+PostgreSQL is the authoritative store. Clavis encrypts secret values before writing them to the database.
+
+There are two delivery paths:
+
+### 1. Direct delivery
+
+Use the API to create or update a secret group. When a workload needs the values, Clavis reads and decrypts the group and returns a Kubernetes Secret manifest.
 
 ```mermaid
 flowchart LR
-  Operator["Operator / CI"] -->|"POST or PUT secret group<br/>plaintext + JWT"| API["Clavis API"]
-  API -->|"AES-256-GCM envelope encryption"| DB[("PostgreSQL<br/>authoritative encrypted store<br/>encrypted payloads + wrapped keys + audit")]
-  API -->|"outbox event in same transaction<br/>only when a Git destination is linked"| Outbox[("Outbox")]
-
-  subgraph Direct["Without GitOps: direct delivery"]
-    DB --> DirectRender["DB-backed render<br/>POST .../secret-groups/:id/kubernetes-secret"]
-    DirectRender -->|"Kubernetes Secret manifest<br/>JSON or YAML"| DirectApply["kubectl / CD job"]
-  end
-
-  subgraph GitOps["With GitOps: encrypted projection"]
-    Outbox --> Worker["Git sync worker"]
-    Worker -->|"EncryptedTenant + EncryptedSecretGroup<br/>wrapped keys + ciphertext only"| Git[("Git repository")]
-    Git -->|"committed tenant.yaml + secret-group.yaml"| ReverseRender["Reverse render<br/>POST /render/kubernetes-secret<br/>no database lookup"]
-    ReverseRender -->|"Kubernetes Secret manifest<br/>JSON or YAML"| GitOpsApply["GitOps / CI apply"]
-  end
-
-  DirectApply --> K8sSecret["Kubernetes Secret"]
-  GitOpsApply --> K8sSecret
-  K8sSecret --> Workload["Workload pod<br/>env or volume mount"]
+  Client["Operator / CI / Service"] -->|"Plaintext over authenticated API"| API["Clavis API"]
+  API -->|"Encrypt"| DB[("PostgreSQL<br/>encrypted source of truth")]
+  DB -->|"Read and decrypt"| Render["Kubernetes Secret renderer"]
+  Render --> Manifest["Kubernetes Secret manifest"]
+  Manifest --> Apply["kubectl / deployment pipeline"]
+  Apply --> K8s["Kubernetes Secret"]
+  K8s --> Workload["Application workload"]
 ```
 
-### Reverse flow from committed GitOps files
+### 2. GitOps delivery
+
+Link a tenant to a Git repository. Clavis projects encrypted tenant and secret-group documents to that repository.
+
+At deployment time, a CI job, Kubernetes Job, or operator sends those documents to Clavis's reverse-render endpoint. Clavis decrypts them and returns a Kubernetes Secret manifest. This endpoint does not access PostgreSQL.
 
 ```mermaid
 flowchart LR
-  Git["Committed GitOps files<br/>EncryptedTenant + EncryptedSecretGroup"] -->|"CI job / Kubernetes Job / operator<br/>fetch and call POST /api/v1/render/kubernetes-secret"| Render["Clavis reverse renderer<br/>JWT + PLATFORM_ROOT_KEY_FILE<br/>no database lookup"]
-  Render -->|"validate + decrypt<br/>Kubernetes Secret manifest"| Apply["kubectl / GitOps / CI apply"]
-  Apply --> Secret["Kubernetes Secret"]
-  Secret --> Workload["Workload pod<br/>env or volume mount"]
+  API["Clavis API"] --> DB[("PostgreSQL")]
+  DB --> Worker["Git sync worker"]
+  Worker -->|"Encrypted documents only"| Git[("Git repository")]
+  Git --> Job["CI job / Kubernetes Job"]
+  Job -->|"Encrypted documents"| Renderer["Clavis reverse renderer"]
+  Renderer -->|"Kubernetes Secret manifest"| Apply["kubectl / deployment pipeline"]
+  Apply --> K8s["Kubernetes Secret"]
+  K8s --> Workload["Application workload"]
 ```
 
-The reverse-render endpoint does not read PostgreSQL. A GitOps controller such
-as Argo CD or Flux syncs Kubernetes manifests but does not decrypt Clavis
-documents itself, so a CI job, Kubernetes Job, or operator must call Clavis to
-produce the Secret manifest before it is applied.
+> **Important:** Argo CD and Flux can sync Kubernetes manifests, but they do not decrypt Clavis documents. A CI job, Kubernetes Job, or operator must call Clavis to render the manifest before applying it.
 
-A privileged `GET /tenants/:tenantId/secret-groups/:secretGroupId/plaintext`
-endpoint is also available for direct plaintext reads from PostgreSQL; it is
-omitted above to keep the diagrams focused on Kubernetes Secret delivery.
+## Encryption model
 
-## Features
+Clavis uses envelope encryption:
 
-Implemented:
+1. A 32-byte platform root key protects tenant key-encryption keys (KEKs).
+2. Each tenant KEK protects the data-encryption keys (DEKs) for that tenant's secret groups.
+3. Each DEK encrypts its secret-group payload using AES-256-GCM.
 
-- Tenant and secret-group CRUD with optimistic concurrency (`If-Match`) and
-  idempotent create.
-- AES-256-GCM envelope encryption with `PLATFORM_ROOT_KEY_FILE`.
-- JWT auth with `sub`, `scope`/`scopes`, and `tenants` claims. Clavis issues
-  short-lived EdDSA (Ed25519) tokens and acts as its own OAuth2 authorization
-  server for machine clients.
-- Registered API clients with hashed secrets, scoped grants, tenant
-  allowlists, and instant disable/rotation (`client:manage`).
-- Plaintext secret-group read and Kubernetes Secret rendering.
-- Reverse rendering from Git `EncryptedTenant` + `EncryptedSecretGroup`
-  documents.
-- Key rotation, asynchronous rewrap jobs, key listing, and retirement.
-- Git destinations as top-level repository constructs (GitLab first; GitHub
-  also supported), tenant-to-destination links, encrypted destination
-  credentials, preview/dry-run/test/sync/status APIs, and a
-  PostgreSQL-outbox-driven sync worker.
-- Tenant and secret-group Git projections under a tenant-owned path.
-- Transactional outbox, audit records, health endpoints, Prometheus metrics,
-  and per-process rate limiting.
-- Swagger UI at `/docs` and OpenAPI JSON at `/docs-json`.
+The platform root key is supplied through `PLATFORM_ROOT_KEY_FILE`. It can be managed as a key file or backed by a KMS-based key integration.
 
-Not included in this release: interactive OIDC login flows (authorization code +
-PKCE), Vault Transit, external KMS/HSM, and Git-to-database import. Those are
-future extensions.
+Git projections contain encrypted payloads and wrapped keys. They do not contain plaintext secret values, unwrapped DEKs, or unwrapped KEKs.
 
 ## Quick start
 
-### Using the prebuilt image
+The following starts Clavis and PostgreSQL locally using the published container image.
 
-Everything below uses the published image; no Node.js or clone needed. One
-`ROLE=all` container serves the API and runs the background workers.
+### 1. Generate keys
 
 ```sh
 mkdir clavis-quickstart && cd clavis-quickstart
 
-# 1. Generate all keys and the operator token (runs inside the image)
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/secrets:/secrets" \
   ghcr.io/itsmunim/clavis:latest \
   node scripts/generate-keys.mjs /secrets
+
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/secrets:/secrets" \
   -e TOKEN_SIGNING_KEY_FILE=/secrets/token-signing-key \
   -e LOCAL_TOKEN_FILE=/secrets/local-token \
   ghcr.io/itsmunim/clavis:latest \
   node scripts/generate-local-jwt.mjs
+```
 
-# 2. Start PostgreSQL
+This creates the encryption and signing keys, plus a local operator token. Keep the `secrets/` directory private and out of Git.
+
+### 2. Start PostgreSQL
+
+```sh
 docker network create clavis
+
 docker run -d --name clavis-db --network clavis \
   -e POSTGRES_USER=clavis \
   -e POSTGRES_PASSWORD=replace-me \
   -e POSTGRES_DB=clavis \
   -v clavis-pgdata:/var/lib/postgresql/data \
   postgres:16-alpine
+```
 
-# 3. Apply database migrations
+### 3. Run migrations
+
+```sh
 docker run --rm --network clavis \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/secrets:/run/secrets:ro" \
@@ -167,8 +134,11 @@ docker run --rm --network clavis \
   -e DATABASE_DBNAME=clavis \
   ghcr.io/itsmunim/clavis:latest \
   node dist/database/migrate.js up
+```
 
-# 4. Run Clavis
+### 4. Start Clavis
+
+```sh
 docker run -d --name clavis --network clavis -p 3000:3000 \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/secrets:/run/secrets:ro" \
@@ -185,724 +155,296 @@ docker run -d --name clavis --network clavis -p 3000:3000 \
 curl -fsS http://localhost:3000/health/ready
 ```
 
-### 5. Register your first API client and call the API
+### 5. Create a tenant and secret group
 
-Every API call needs a Bearer token. The operator token generated in step 1
-(`secrets/local-token`) is the bootstrap credential:
+Every API request requires a Bearer token. Use the local operator token for initial setup:
 
 ```sh
-# Register a client — the secret in the response is shown only once
-curl -fsS http://localhost:3000/api/v1/clients \
-  -H "Authorization: Bearer $(cat secrets/local-token)" \
+export BASE_URL=http://localhost:3000
+export OPERATOR_TOKEN="$(cat secrets/local-token)"
+
+curl -fsS "$BASE_URL/api/v1/tenants" \
+  -H "Authorization: Bearer $OPERATOR_TOKEN" \
   -H 'Content-Type: application/json' \
-  --data '{
-    "clientId": "my-service",
-    "name": "My service",
-    "scopes": ["tenant:create", "secret-group:create", "secret-group:read-metadata"],
-    "tenants": ["*"]
-  }'
-
-# Exchange the client credentials for a short-lived access token
-CLIENT_SECRET="clsk_..."
-curl -fsS http://localhost:3000/api/v1/oauth/token \
-  -u "my-service:$CLIENT_SECRET" \
-  --data 'grant_type=client_credentials'
-
-# Use the returned access_token to call the API
-ACCESS_TOKEN="eyJ..."
-curl -fsS http://localhost:3000/api/v1/tenants \
-  -H "Authorization: Bearer $ACCESS_TOKEN" \
-  -H 'Content-Type: application/json' \
-  --data '{"name": "acme"}'
+  --data '{"name":"acme"}'
 ```
 
-Swagger UI is at `http://localhost:3000/docs`. To stop:
-`docker rm -f clavis clavis-db && docker network rm clavis`. For production
-topologies (separate `ROLE=api` and `ROLE=worker` containers, health checks,
-key handling) see [Deployment](#deployment); for transport hardening see
-[Securing deployments](#securing-deployments).
-
-### Local development
+Use the returned `tenantId` to create a secret group:
 
 ```sh
-./scripts/generate-root-key.sh
-docker compose up -d db
-DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
-  pnpm migration:run
-# After changing entities:
-DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
-  pnpm migration:generate
-PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key" \
-TOKEN_SIGNING_KEY_FILE="$PWD/secrets/token-signing-key" \
-GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key" \
-  pnpm start:dev
-```
-
-Open `http://localhost:3000/docs` to try the API.
-
-### Try the API with Swagger
-
-1. Copy the local token from `secrets/local-token`:
-
-   ```sh
-   cat secrets/local-token
-   # macOS: pbcopy < secrets/local-token
-   ```
-
-2. Open `http://localhost:3000/docs`, choose **Authorize**, and paste the JWT.
-   Do not include the `Bearer` prefix; Swagger adds it.
-3. Call `POST /api/v1/tenants` with a body such as:
-
-   ```json
-   { "name": "acme" }
-   ```
-
-4. Use the returned `tenantId` to create a secret group:
-
-   ```json
-   {
-     "name": "db-creds",
-     "data": { "username": "app", "password": "new-s3cr3t" }
-   }
-   ```
-
-To exercise Git projection, first create a destination at
-`POST /api/v1/git-destinations`, then create or update a tenant with
-`gitDestinationId`, and use `POST /api/v1/git-destinations/:id/sync`.
-
-Swagger persists the authorization in the browser after a page reload. For a
-curl check, use:
-
-```sh
-curl -sS http://localhost:3000/api/v1/tenants \
-  -H "Authorization: Bearer $(cat secrets/local-token)"
-```
-
-## Configuration
-
-Copy `.env.example`, then generate the local secrets and Swagger token:
-
-```sh
-./scripts/generate-root-key.sh
-export PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key"
-export TOKEN_SIGNING_KEY_FILE="$PWD/secrets/token-signing-key"
-export GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key"
-```
-
-The script writes a local JWT to `secrets/local-token`. It has all local
-development scopes and access to every tenant (`tenants: ["*"]`), expires in 30
-days by default, and is for local use only. Rerun the script to refresh it. Set
-`LOCAL_TOKEN_TTL_DAYS` to change the lifetime.
-
-Required database configuration is either:
-
-- `DATABASE_URL`, or
-- `DATABASE_HOST`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, and
-  `DATABASE_DBNAME`.
-
-`DATABASE_URL` takes precedence when both forms are present.
-
-| Variable                 | Default  | Purpose                                                 |
-| ------------------------ | -------- | ------------------------------------------------------- |
-| `DATABASE_URL`           | unset    | PostgreSQL connection URL; alternative to discrete vars |
-| `DATABASE_HOST`          | unset    | PostgreSQL host when not using `DATABASE_URL`           |
-| `DATABASE_PORT`          | `5432`   | PostgreSQL port                                         |
-| `DATABASE_USERNAME`      | unset    | PostgreSQL user                                         |
-| `DATABASE_PASSWORD`      | unset    | PostgreSQL password                                     |
-| `DATABASE_DBNAME`        | unset    | PostgreSQL database                                     |
-| `DATABASE_SSL`           | `false`  | Enable PostgreSQL TLS                                   |
-| `PLATFORM_ROOT_KEY_FILE` | required | 32-byte platform root key, base64/hex/raw               |
-| `TOKEN_SIGNING_KEY_FILE` | required | Ed25519 private PEM; required for `api`/`all` roles     |
-
-Common optional settings:
-
-| Variable                          | Default | Purpose                                                          |
-| --------------------------------- | ------- | ---------------------------------------------------------------- |
-| `ROLE`                            | `all`   | `all`, `api`, or `worker`                                        |
-| `RUNTIME_PROFILE`                 | `full`  | `full`, or `decrypt-only` for a DB-less reverse renderer          |
-| `TOKEN_PUBLIC_KEY_FILE`           | unset   | Ed25519 public PEM; required for `decrypt-only` (verify only)    |
-| `CLIENT_ACCESS_TOKEN_TTL_SECONDS` | `900`   | Lifetime of issued client access tokens (60–86400)               |
-| `PORT`                            | `3000`  | HTTP port                                                        |
-| `DATABASE_POOL_MAX`               | `20`    | PostgreSQL pool size per process                                 |
-| `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` | unset   | 32-byte key for Git credentials; required to create destinations |
-| `RATE_LIMIT_ENABLED`              | `true`  | Per-process fixed-window limit                                   |
-| `OUTBOX_POLL_INTERVAL_MS`         | `1000`  | Git sync worker poll interval                                    |
-| `LOG_LEVEL`                       | `info`  | `fatal` … `trace`, or `silent`                                   |
-
-The root key, signing keys, and Git credential key must never be committed or
-baked into images.
-
-### Decrypt-only profile
-
-Set `RUNTIME_PROFILE=decrypt-only` to run a DB-less reverse-render sidecar. It
-exposes only reverse rendering, health, metrics, and Swagger. PostgreSQL
-configuration is ignored, no database connection is opened, and DB-backed routes
-are unavailable.
-
-```sh
-RUNTIME_PROFILE=decrypt-only \
-ROLE=api \
-PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key" \
-TOKEN_PUBLIC_KEY_FILE="$PWD/secrets/token-public-key" \
-pnpm start:dev
-```
-
-This mode is useful for GitOps consumers that only need to turn committed
-`EncryptedTenant` and `EncryptedSecretGroup` documents into Kubernetes Secrets.
-
-## Authentication
-
-Clavis acts as its own OAuth2 authorization server. Access tokens are
-short-lived EdDSA (Ed25519) JWTs signed with `TOKEN_SIGNING_KEY_FILE` and
-validated against `iss=clavis` and `aud=clavis`.
-
-Every API call requires a Bearer token; unauthenticated calls return `401`.
-The only credential a fresh deployment starts with is the local operator
-token minted from the signing key, so set up authentication in this order:
-
-1. **Generate keys and the operator token** with `./scripts/generate-root-key.sh`.
-   The operator token has all scopes and `tenants: ["*"]` — it is for initial
-   setup and local use only (it is valid as long as its TTL, 30 days by
-   default; `LOCAL_TOKEN_TTL_DAYS` changes this).
-2. **Register an API client for each consuming service** with
-   `POST /api/v1/clients` (requires the `client:manage` scope). The response
-   contains the client secret once — store it in the consumer's secret store.
-   A service cannot call any API before its client is registered and it has
-   exchanged credentials for a token.
-3. **Consumers fetch their own tokens** with the client-credentials grant
-   (`POST /api/v1/oauth/token`) and use them as Bearer tokens for all API
-   calls.
-
-The two ways to obtain a token:
-
-- **Machine clients** authenticate with the client-credentials grant (see
-  [API clients](#api-clients-client-credentials) below) and receive tokens
-  scoped to the grants recorded on their client record.
-- **Operators / local development** mint a token with
-  `./scripts/generate-local-jwt.mjs` (run by `generate-root-key.sh`), which
-  signs with the local signing key.
-
-Verifiers that only check tokens — decrypt-only sidecars, external services —
-need only the public key: set `TOKEN_PUBLIC_KEY_FILE`, or fetch
-`GET /.well-known/jwks.json`.
-
-Token claims:
-
-```json
-{
-  "sub": "operator-1",
-  "scope": "tenant:create secret-group:read-plaintext",
-  "tenants": ["*"]
-}
-```
-
-The legacy `scopes` array claim is also accepted. The guard runs globally.
-`/health/live`, `/health/ready`, `/metrics`, and `/.well-known/jwks.json` are
-public. Tenant access is checked in addition to scopes.
-
-### Supported scopes
-
-The complete `scopes` list supported by the JWT guard is:
-
-| Scope                         | Grants                                            |
-| ----------------------------- | ------------------------------------------------- |
-| `tenant:create`               | Create tenants                                    |
-| `tenant:read`                 | Read tenant metadata and list tenant key versions |
-| `tenant:update`               | Update tenant metadata and status                 |
-| `secret-group:create`         | Create secret groups                              |
-| `secret-group:read-metadata`  | Read/list secret-group metadata                   |
-| `secret-group:update`         | Update, re-encrypt, or restore secret groups      |
-| `secret-group:delete`         | Delete secret groups                              |
-| `secret-group:read-plaintext` | Read plaintext and render Kubernetes Secrets      |
-| `tenant-key:rotate`           | Rotate a tenant's active KEK version              |
-| `tenant-key:rewrap`           | Start and monitor asynchronous rewrap jobs        |
-| `tenant-key:retire`           | Retire an old KEK version                         |
-| `git-destination:manage`      | Create, update, test, and run Git destinations    |
-| `template:manage`             | Create, update, and delete reusable templates     |
-| `client:manage`               | Register, rotate, disable, and delete API clients |
-| `audit:read`                  | Reserved for audit-event read access              |
-
-Use `tenants: ["*"]` for every tenant, or list specific tenant UUIDs to
-restrict access to those tenants only.
-
-### API clients (client credentials)
-
-Register each consuming service as an API client.
-The client record binds the grants: an immutable `clientId`, a secret that is
-stored only as a scrypt hash and shown once, the allowed scopes, and the
-allowed tenants (`["*"]` or an explicit UUID list).
-
-```sh
-# Register a client (requires the client:manage scope)
-curl -fsS "$BASE_URL/api/v1/clients" \
+curl -fsS "$BASE_URL/api/v1/tenants/<tenantId>/secret-groups" \
   -H "Authorization: Bearer $OPERATOR_TOKEN" \
   -H 'Content-Type: application/json' \
   --data '{
-    "clientId": "my-service",
-    "name": "My service",
-    "scopes": ["tenant:read", "secret-group:read-metadata"],
-    "tenants": ["<tenant-uuid>"]
+    "name": "db-creds",
+    "data": {
+      "username": "app",
+      "password": "replace-this"
+    }
   }'
-# The response contains clientSecret; store it in the caller's secret store.
-# It cannot be retrieved again — rotate it with PATCH /clients/:id instead.
-
-# Obtain a short-lived access token
-curl -fsS "$BASE_URL/api/v1/oauth/token" \
-  -u "my-service:$CLIENT_SECRET" \
-  --data 'grant_type=client_credentials'
-
-# Optionally request a subset of the granted scopes
-curl -fsS "$BASE_URL/api/v1/oauth/token" \
-  -u "my-service:$CLIENT_SECRET" \
-  --data 'grant_type=client_credentials&scope=tenant:read'
 ```
 
-Use the returned `access_token` as a Bearer token on all other endpoints.
-Tokens expire after `CLIENT_ACCESS_TOKEN_TTL_SECONDS` (default 15 minutes);
-clients should refetch shortly before expiry. Disabling a client
-(`PATCH /clients/:id {"status":"DISABLED"}`) stops new token issuance
-immediately; previously issued tokens remain valid until they expire, which is
-why the TTL is kept short. Secret rotation works the same way and returns the
-new secret once.
+Open **http://localhost:3000/docs** for the interactive Swagger API. In Swagger, choose **Authorize** and paste the contents of `secrets/local-token` without the `Bearer` prefix.
 
-Public key distribution: verifiers that only need to check Clavis-issued
-tokens can fetch `GET /.well-known/jwks.json` instead of holding any shared
-secret.
+The local operator token has broad permissions and is intended for setup and local development. For services, create a dedicated API client and use the OAuth2 client-credentials flow described under [Authentication](#authentication).
 
-## API
-
-All routes are under `/api/v1` except health and metrics.
-
-```text
-POST   /tenants
-GET    /tenants/:tenantId
-PATCH  /tenants/:tenantId
-
-POST   /tenants/:tenantId/secret-groups
-GET    /tenants/:tenantId/secret-groups
-GET    /tenants/:tenantId/secret-groups/:secretGroupId
-PUT    /tenants/:tenantId/secret-groups/:secretGroupId
-PATCH  /tenants/:tenantId/secret-groups/:secretGroupId/metadata
-DELETE /tenants/:tenantId/secret-groups/:secretGroupId
-GET    /tenants/:tenantId/secret-groups/:secretGroupId/plaintext
-POST   /tenants/:tenantId/secret-groups/:secretGroupId/kubernetes-secret
-POST   /render/kubernetes-secret
-
-POST   /tenants/:tenantId/keys/rotate
-GET    /tenants/:tenantId/keys
-POST   /tenants/:tenantId/keys/:version/retire
-POST   /tenants/:tenantId/rewrap
-GET    /tenants/:tenantId/rewrap/:jobId
-
-POST   /git-destinations
-GET    /git-destinations
-GET    /git-destinations/:destinationId
-PATCH  /git-destinations/:destinationId
-DELETE /git-destinations/:destinationId
-POST   /git-destinations/:destinationId/test
-POST   /git-destinations/:destinationId/preview
-POST   /git-destinations/:destinationId/dry-run
-POST   /git-destinations/:destinationId/sync
-GET    /git-destinations/:destinationId/sync-status
-
-POST   /templates
-GET    /templates
-GET    /templates/:name
-PATCH  /templates/:name
-DELETE /templates/:name
-
-POST   /clients
-GET    /clients
-GET    /clients/:clientId
-PATCH  /clients/:clientId
-DELETE /clients/:clientId
-
-POST   /oauth/token
-GET    /.well-known/jwks.json
-```
-
-The full request/response schema is available in Swagger at `/docs`.
-
-### Templates
-
-Templates are reusable Handlebars JSON definitions. Template content must parse
-as JSON, and substituted output must also parse as JSON. The API then serializes
-the result as JSON or YAML according to the tenant/group `syncFileExtension`.
+To stop the quick-start containers:
 
 ```sh
-curl -fsS "$BASE_URL/api/v1/templates" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' \
-  --data '{
-    "name": "tenant-k8s",
-    "content": "{\"kind\":\"Secret\",\"metadata\":{\"name\":\"{{metadata.name}}\"}}"
-  }'
+docker rm -f clavis clavis-db
+docker network rm clavis
 ```
 
-Reference a template with `outputTemplate: "tenant-k8s"` on a tenant or secret
-group. Set `skipTemplating: true` to use the canonical encrypted response.
-`GET /tenants/:tenantId?skipTemplating=true` and
-`GET .../secret-groups/:secretGroupId?skipTemplating=true` override this for one
-request only.
+## GitOps setup
 
-### Git projection
+To use GitOps delivery:
 
-A Git destination is a repository-level construct identified by
-`provider + repositoryOwnerOrGroup + repositoryName`. Tenants reference one by
-`gitDestinationId`; that link can be set when creating a tenant or later by
-updating the tenant. A destination can be deleted only while no tenant links to
-it. The tenant owns a `syncLocation` directory; each secret group owns a
-`syncLocation` relative to that tenant directory.
+1. Create a Git destination with `POST /api/v1/git-destinations`.
+2. Provide a Git provider credential and configure the destination repository.
+3. Link a tenant to the destination using `gitDestinationId`.
+4. Configure the tenant and secret groups with their desired projection paths and file formats.
+5. Test the destination, then trigger a sync or let the outbox worker process changes.
+6. In your deployment pipeline, fetch the committed encrypted documents and call `POST /api/v1/render/kubernetes-secret`.
+7. Apply the returned manifest to the target cluster.
 
-```text
-<basePath>/<tenant.syncLocation>/<tenant.fileName or tenant>.<tenant.syncFileExtension>
-<basePath>/<tenant.syncLocation>/<secretGroup.syncLocation>[/<secretGroup.fileName>].<secretGroup.syncFileExtension>
-```
-
-Concretely, with the default locations and YAML format:
+The default projection layout is:
 
 ```text
 clusters/prod/tenants/<tenantId>/tenant.yaml
 clusters/prod/tenants/<tenantId>/secret-groups/<secretGroupId>.yaml
 ```
 
-`EncryptedTenant` documents include the wrapped KEK versions required for
-reverse rendering. `EncryptedSecretGroup` documents contain wrapped DEKs,
-nonces, ciphertext, and authentication tags only. Plaintext, DEKs, KEKs, and Git
-credentials are never written to Git.
+The tenant document contains the wrapped tenant key versions needed to decrypt its secret groups. Secret-group documents contain encrypted payloads and wrapped DEKs.
 
-Git sync uses the PostgreSQL outbox. The worker coalesces superseded events,
-reads the latest database state, compares remote content before writing, retries
-transient provider errors with backoff, and projects deletions as tombstones by
-default.
+### Database-free reverse renderer
 
-Register reusable Handlebars JSON templates with `POST /api/v1/templates`. Set
-`outputTemplate` on a tenant or secret group to use a named template. Templates
-are JSON with Handlebars substitutions and are rendered as JSON or YAML based on
-`syncFileExtension`. Set `skipTemplating=true` on a tenant/group to use the
-canonical encrypted format. Use `GET ...?skipTemplating=true` as a runtime-only
-override to inspect the canonical response.
+For GitOps workloads, run a separate Clavis instance with `RUNTIME_PROFILE=decrypt-only`. This profile:
 
-### Reverse rendering
+- Does not connect to PostgreSQL.
+- Exposes the reverse-render endpoint, health checks, metrics, and Swagger.
+- Verifies tokens using the public signing key.
+- Decrypts committed Clavis documents using the platform root key.
 
-```http
+Example:
+
+```sh
+RUNTIME_PROFILE=decrypt-only \
+ROLE=api \
+PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
+TOKEN_PUBLIC_KEY_FILE=/run/secrets/token-public-key
+```
+
+The renderer still needs the platform root key because it must unwrap tenant keys and decrypt secret-group payloads. It does not need the database or token-signing private key.
+
+## Authentication
+
+Clavis provides its own OAuth2-compatible client-credentials flow. Access tokens are short-lived EdDSA (Ed25519) JWTs.
+
+The setup flow is:
+
+1. Generate the signing keys and local operator token.
+2. Use the operator token to register an API client with `POST /api/v1/clients`.
+3. Store the returned client secret securely. It is shown only once.
+4. The consuming service exchanges its client ID and secret at `POST /api/v1/oauth/token`.
+5. The service uses the returned access token as a Bearer token.
+
+Example client registration:
+
+```sh
+curl -fsS "$BASE_URL/api/v1/clients" \
+  -H "Authorization: Bearer $OPERATOR_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{
+    "clientId": "my-service",
+    "name": "My service",
+    "scopes": [
+      "tenant:read",
+      "secret-group:read-metadata",
+      "secret-group:read-plaintext"
+    ],
+    "tenants": ["<tenant-uuid>"]
+  }'
+```
+
+Exchange the client credentials for an access token:
+
+```sh
+curl -fsS "$BASE_URL/api/v1/oauth/token" \
+  -u "my-service:$CLIENT_SECRET" \
+  --data 'grant_type=client_credentials'
+```
+
+Client grants define the scopes and tenants the client can access. Use `tenants: ["*"]` only when the client is intentionally allowed to access every tenant. Otherwise, provide an explicit list of tenant UUIDs.
+
+The `secret-group:read-plaintext` scope is privileged: it permits plaintext reads and Kubernetes Secret rendering. Keep client scopes narrow and access tokens short-lived.
+
+## API overview
+
+All application routes are under `/api/v1`. The full request and response schemas are available in Swagger at `/docs`.
+
+| Area | Main operations |
+| --- | --- |
+| Tenants | Create, read, and update tenants |
+| Secret groups | Create, list, read, update, delete, and render secret groups |
+| Rendering | Render a database-backed secret group or reverse-render encrypted Git documents |
+| Keys | Rotate tenant keys, list key versions, rewrap secret-group keys, and retire old keys |
+| Git destinations | Configure repositories, test connections, preview changes, sync, and inspect sync status |
+| Templates | Define reusable JSON/Handlebars output templates |
+| API clients | Register, rotate, disable, and delete machine clients |
+| OAuth | Exchange client credentials for access tokens |
+
+Useful endpoints:
+
+```text
+POST /api/v1/tenants
+POST /api/v1/tenants/:tenantId/secret-groups
+GET  /api/v1/tenants/:tenantId/secret-groups
+GET  /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/plaintext
+POST /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/kubernetes-secret
 POST /api/v1/render/kubernetes-secret
-Authorization: Bearer <jwt with secret-group:read-plaintext>
-Content-Type: application/json
 
-{
-  "tenant": { "...": "EncryptedTenant from Git" },
-  "secretGroup": { "...": "EncryptedSecretGroup from Git" },
-  "name": "db-creds",
-  "namespace": "default",
-  "format": "json"
-}
+POST /api/v1/tenants/:tenantId/keys/rotate
+POST /api/v1/tenants/:tenantId/rewrap
+
+POST /api/v1/git-destinations
+POST /api/v1/git-destinations/:destinationId/test
+POST /api/v1/git-destinations/:destinationId/sync
+
+POST /api/v1/clients
+POST /api/v1/oauth/token
 ```
 
-The endpoint validates that the group belongs to the tenant, the tenant and
-group are active, the referenced KEK version is present, and the payload
-decrypts with `PLATFORM_ROOT_KEY_FILE`. It does not use the database. For a
-DB-less sidecar that serves only this endpoint, use
-`RUNTIME_PROFILE=decrypt-only`.
+### Templates
 
-Optionally pass `outputTemplate` to customize the JSON/YAML manifest. The
-template uses the same scalar substitution as Git projections and exposes
-`metadata.name`, `metadata.namespace`, `type`, `data.<key>` (base64),
-`plaintext.<key>`, `tenant.<field>`, and `secretGroup.<field>`. The rendered
-result must parse as a JSON or YAML object. For example:
+Clavis supports reusable Handlebars templates for customizing rendered JSON or YAML output. Templates must contain valid JSON, and the rendered result must also be valid JSON.
 
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{metadata.name}}
-  namespace: {{metadata.namespace}}
-  labels:
-    app: {{tenant.name}}
-type: {{type}}
-data:
-  username: {{data.username}}
-  password: {{data.password}}
-```
+Set `outputTemplate` on a tenant or secret group to select a template. Use `skipTemplating=true` on supported read requests to retrieve the canonical response instead.
 
 ### Key rotation
 
-```text
-POST /tenants/:tenantId/keys/rotate
-GET  /tenants/:tenantId/keys
-POST /tenants/:tenantId/keys/:version/retire
-POST /tenants/:tenantId/rewrap
-GET  /tenants/:tenantId/rewrap/:jobId
-```
+Tenant key rotation creates and activates a new KEK version. Rewrap jobs then update the wrapped DEKs to use the new key version. Rewrapping does not require re-encrypting the secret payloads.
 
-Rotation creates and activates a new KEK version. Rewrap is asynchronous and
-rewraps DEKs without changing payload ciphertext or payload versions. Retained
-soft-deleted secret groups are rewrapped without changing their deletion state
-or republishing an active Git document. Retirement requires `{"confirm":true}`
-and is blocked while any secret group still references the version, including
-retained deleted rows, or while unfinished Git outbox events remain for secret
-groups or tenant key rotations. Rewrap job responses include `gitProjection`
-counts so database completion can be distinguished from successful Git
-delivery.
+An old key version can only be retired when no secret group references it and the required Git projections have completed.
 
-## Architecture
+## Runtime and scaling
 
-Clavis ships as one image with three runtime roles:
+Clavis is distributed as one container image with three runtime roles:
 
-- **`ROLE=api`:** serves the HTTP API and runs no background loops. It handles
-  authentication, validation, envelope encryption, idempotency, audit, and
-  PostgreSQL writes. Outbox rows are inserted in the same database transaction
-  as the tenant, secret-group, key, or destination change that caused them.
-- **`ROLE=worker`:** runs the background loops: the key-rotation/rewrap worker
-  and the Git sync worker. It is deployed without public ingress; health and
-  metrics remain available internally.
-- **`ROLE=all`:** runs the API and both background loops in one process, which
-  is convenient for local development or a single-node deployment.
+| Role | Responsibility |
+| --- | --- |
+| `all` | Runs the API and background workers in one process. Convenient for local use and small deployments. |
+| `api` | Serves HTTP requests. |
+| `worker` | Processes asynchronous key rewrap jobs and Git sync outbox events. |
 
-### Git sync worker and outbox model
+For a production deployment, run one or more API instances and one or more worker instances against the same PostgreSQL database.
 
-1. The API writes tenant, secret-group, key-rotation, and rewrap changes to
-   PostgreSQL and inserts a Git sync outbox event in the same transaction.
-   Outbox events are only inserted when the tenant has a linked Git
-   destination with status `ACTIVE` or `ERROR`; writes and audit records still
-   happen when no destination exists.
-2. A worker claims a bounded batch (`OUTBOX_BATCH_SIZE`) using
-   `FOR UPDATE SKIP LOCKED`, marks each row `PROCESSING`, increments `attempts`,
-   and takes a 60-second lease. Expired `PROCESSING` leases can be reclaimed by
-   another worker.
-3. The worker completes superseded events for the same aggregate without
-   syncing and resolves the tenant's linked active/error destination.
-4. Each destination is serialized with a PostgreSQL advisory lock. Under that
-   lock the worker re-reads the authoritative tenant/group state and renders
-   the encrypted `EncryptedTenant`/`EncryptedSecretGroup` documents, then reads
-   the remote file, compares content hashes, writes through the Git provider
-   API, and retries conflict responses with a fresh remote revision.
-5. Transient failures are reset to `PENDING` with exponential backoff until
-   `OUTBOX_MAX_ATTEMPTS`, after which the event becomes `DEAD`. Destination
-   failures set `status=ERROR` and record `lastErrorCode`.
+Workers coordinate through PostgreSQL. They safely claim work from the outbox, and destination-level locking prevents concurrent workers from writing conflicting updates to the same repository destination.
 
-Rewrap-generated secret-group events depend on the tenant key-rotation event.
-The Git worker does not publish rewrapped group documents until the tenant
-document containing both key versions has completed. Key retirement is also
-blocked while tenant key-rotation or secret-group Git projections are
-unfinished.
+Git sync requires a configured `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE`, a working Git destination, and a tenant linked to that destination. Key rewrap jobs do not depend on Git destinations.
 
-Linking a tenant to a Git destination enqueues an initial backfill for the
-tenant document and all active or retained deleted secret groups. A manual
-`/sync` request enqueues the same set for tenants linked to that destination. Multiple workers can run
-safely against the same database because batch claims use `SKIP LOCKED` and
-destination writes use advisory locks.
+## Configuration
 
-**Worker prerequisite:** configure `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE`, create
-a Git destination with a provider access token, link it to the tenant, and test
-the connection before starting or scaling `ROLE=worker` replicas for Git sync.
-If no destination is linked, no Git outbox events are created and the Git sync
-loop has nothing to do. The worker role also processes async key-rewrap jobs,
-which are independent of Git destinations.
+Clavis accepts either `DATABASE_URL` or the individual PostgreSQL settings. `DATABASE_URL` takes precedence when both are set.
 
-## Deployment
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | One database configuration | PostgreSQL connection URL |
+| `DATABASE_HOST` | One database configuration | PostgreSQL hostname |
+| `DATABASE_PORT` | No | PostgreSQL port; default `5432` |
+| `DATABASE_USERNAME` | One database configuration | PostgreSQL username |
+| `DATABASE_PASSWORD` | One database configuration | PostgreSQL password |
+| `DATABASE_DBNAME` | One database configuration | PostgreSQL database name |
+| `PLATFORM_ROOT_KEY_FILE` | Yes | File containing the 32-byte platform root key |
+| `TOKEN_SIGNING_KEY_FILE` | API / all roles | Ed25519 private signing key |
+| `TOKEN_PUBLIC_KEY_FILE` | Decrypt-only | Ed25519 public key used to verify tokens |
+| `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` | Git destinations | 32-byte key used to encrypt stored Git credentials |
+| `ROLE` | No | `all`, `api`, or `worker`; default `all` |
+| `RUNTIME_PROFILE` | No | `full` or `decrypt-only`; default `full` |
+| `PORT` | No | HTTP port; default `3000` |
+| `CLIENT_ACCESS_TOKEN_TTL_SECONDS` | No | Access-token lifetime; default `900` seconds |
+| `DATABASE_SSL` | No | Enable TLS for the PostgreSQL connection; default `false` |
+| `LOG_LEVEL` | No | Logging level; default `info` |
 
-Images are built and pushed to GitHub Container Registry by the CI workflow in
-this repository:
+See `.env.example` for additional tuning options, including database pool sizing, rate limiting, and worker polling.
+
+Never commit key files or include them in container images. Mount them at runtime using your platform's secret-management mechanism.
+
+## Deployment and transport security
+
+Clavis does not terminate TLS itself. Put it behind an HTTPS reverse proxy, ingress, or load balancer, or use a service mesh that provides workload mTLS.
+
+Transport security and Clavis authorization solve different problems:
+
+- TLS or mTLS protects traffic between services.
+- JWT scopes and tenant allowlists control what an authenticated client can access.
+
+Use both. Restrict network access to the API, keep worker instances off public ingress, and treat plaintext-read permissions as highly privileged.
+
+Container images are published to GitHub Container Registry:
 
 ```sh
 docker pull ghcr.io/itsmunim/clavis:latest
 ```
 
-If the pull fails with `403 Forbidden`, the container package is private.
-Either make it public once (GitHub → Packages → clavis → Package settings →
-Change visibility → Public) or authenticate with
-`docker login ghcr.io` using a token with the `read:packages` scope.
+Releases are created through **Actions → CI → Run workflow** in this repository. Select the semantic-version increment (`patch`, `minor`, or `major`).
 
-### Releases
+## Local development
 
-Releases are created from the single CI workflow:
-
-1. Open **Actions → CI → Run workflow**.
-2. Select `main` and choose `patch`, `minor`, or `major`.
-3. The workflow reads the latest GitHub release tag, calculates the next
-   semantic version, pushes the image, and creates the GitHub release.
-
-The image is tagged with the full version, major/minor, major, and `latest`, for
-example `1.2.3`, `1.2`, `1`, and `latest`. The GitHub release tag is `v1.2.3`.
-The workflow does not run `git push --tags`; the release tag is created through
-the GitHub Releases API. The next release starts from the latest GitHub release,
-not from `package.json`.
-
-Generate the key files once. `generate-root-key.sh` writes the platform root
-key, Ed25519 token keys, the Git credential key, and a local operator token:
+Requirements: Node.js, pnpm, and Docker.
 
 ```sh
-mkdir -p secrets
 ./scripts/generate-root-key.sh
+docker compose up -d db
+
+DATABASE_URL=postgresql://clavis:replace-me@localhost:5432/clavis \
+  pnpm migration:run
+
+PLATFORM_ROOT_KEY_FILE="$PWD/secrets/platform-root-key" \
+TOKEN_SIGNING_KEY_FILE="$PWD/secrets/token-signing-key" \
+GIT_CREDENTIAL_ENCRYPTION_KEY_FILE="$PWD/secrets/git-credential-encryption-key" \
+  pnpm start:dev
 ```
 
-The examples below run as the host user so the container can read the mounted
-key files. They use the discrete PostgreSQL variables; replace
-`DATABASE_URL=...` instead if you prefer a connection URL.
+Open **http://localhost:3000/docs** to explore the API.
 
-### One API and three workers on the same database
+Common commands:
 
-```sh
-docker network create clavis 2>/dev/null || true
+| Command | Purpose |
+| --- | --- |
+| `pnpm build` | Build the production application |
+| `pnpm typecheck` | Run TypeScript checks |
+| `pnpm lint` | Run ESLint |
+| `pnpm test` | Run unit tests |
+| `pnpm test:integration` | Run integration tests |
+| `pnpm test:coverage` | Run tests and generate coverage |
+| `pnpm migration:run` | Apply database migrations |
+| `pnpm migration:revert` | Revert the latest migration |
+| `pnpm migration:generate` | Generate a migration from entity changes |
+| `pnpm load:smoke` | Run the read-only HTTP load smoke test |
 
-docker run -d --name clavis-db --network clavis \
-  -e POSTGRES_USER=clavis \
-  -e POSTGRES_PASSWORD=replace-me \
-  -e POSTGRES_DB=clavis \
-  -v clavis-pgdata:/var/lib/postgresql/data \
-  postgres:16-alpine
+## Security notes
 
-docker run --rm --network clavis \
-  --user "$(id -u):$(id -g)" \
-  -v "$PWD/secrets:/run/secrets:ro" \
-  -e DATABASE_HOST=clavis-db \
-  -e DATABASE_USERNAME=clavis \
-  -e DATABASE_PASSWORD=replace-me \
-  -e DATABASE_DBNAME=clavis \
-  ghcr.io/itsmunim/clavis:latest \
-  node dist/database/migrate.js up
+- Keep the platform root key, signing keys, and Git credential key outside source control and container images.
+- Use TLS for all network traffic and restrict access to Clavis.
+- Grant each API client only the scopes and tenant access it needs.
+- Treat `secret-group:read-plaintext` as highly privileged.
+- Plaintext and token responses are sent with no-cache headers; plaintext reads are audited.
+- API client secrets are shown once and stored by Clavis as scrypt hashes.
+- Git credentials are encrypted with a separate key and are never returned by the API.
+- Deleting a Git projection does not erase older encrypted copies from Git history, forks, clones, or caches.
 
-docker run -d --name clavis-api --network clavis -p 3000:3000 \
-  --user "$(id -u):$(id -g)" \
-  -v "$PWD/secrets:/run/secrets:ro" \
-  -e ROLE=api \
-  -e DATABASE_HOST=clavis-db \
-  -e DATABASE_USERNAME=clavis \
-  -e DATABASE_PASSWORD=replace-me \
-  -e DATABASE_DBNAME=clavis \
-  -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
-  -e TOKEN_SIGNING_KEY_FILE=/run/secrets/token-signing-key \
-  -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
-  ghcr.io/itsmunim/clavis:latest
+## Current security checks
 
-for i in 1 2 3; do
-  docker run -d --name "clavis-worker-$i" --network clavis \
-    --user "$(id -u):$(id -g)" \
-    -v "$PWD/secrets:/run/secrets:ro" \
-    -e ROLE=worker \
-    -e DATABASE_HOST=clavis-db \
-    -e DATABASE_USERNAME=clavis \
-    -e DATABASE_PASSWORD=replace-me \
-    -e DATABASE_DBNAME=clavis \
-    -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
-    -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
-    -e WORKER_CONCURRENCY=10 \
-    -e OUTBOX_POLL_INTERVAL_MS=500 \
-    ghcr.io/itsmunim/clavis:latest
-done
-```
+Last recorded audit: **20 December 2026**.
 
-All four service containers point at the same PostgreSQL database. Git
-destinations, tenant destination links, and `syncLocation` values are stored in
-that database, so every worker claims from the same outbox and projects to the
-same configured Git locations. Scale workers horizontally by adding more
-`ROLE=worker` containers.
+| Check | Result |
+| --- | --- |
+| Production dependency audit | No reported issues |
+| Full dependency audit | No reported issues |
+| Lint, typecheck, and build | Passed |
+| Test suite | 119 tests passed |
+| Line coverage | 72.4% |
 
-Start worker replicas after creating and testing a Git destination and linking
-it to at least one tenant with a valid provider credential. Without a linked
-destination, no Git outbox events are created; workers then only have async
-key-rewrap work (if any).
-
-### Securing deployments
-
-Clavis is transport-agnostic: it does not terminate TLS itself and has no
-opinion about the network in front of it. Any of the following patterns work
-without application changes.
-
-**TLS termination at a proxy (most common).** Run Clavis behind any HTTPS
-reverse proxy (nginx, Traefik, a cloud load balancer, a Kubernetes ingress).
-The proxy terminates TLS and forwards plain HTTP to the Clavis port.
-
-**Service-mesh mTLS (Istio, Linkerd, Cilium).** If Clavis and its callers run
-in a service mesh, the sidecar provides workload-identity mTLS transparently —
-no Clavis configuration is needed. Restrict who can reach Clavis at the mesh
-layer, for example with Istio:
-
-```yaml
-apiVersion: security.istio.io/v1
-kind: PeerAuthentication
-metadata:
-  name: clavis-strict
-  namespace: clavis
-spec:
-  mtls:
-    mode: STRICT
 ---
-apiVersion: security.istio.io/v1
-kind: AuthorizationPolicy
-metadata:
-  name: clavis-allow-clients
-  namespace: clavis
-spec:
-  selector:
-    matchLabels:
-      app: clavis
-  rules:
-    - from:
-        - source:
-            principals: ["cluster.local/ns/my-app/sa/my-service"]
-```
 
-Mesh mTLS answers "who is on the wire"; it does not replace application
-authorization. Keep the Clavis scopes/tenant allowlists and treat
-`secret-group:read-plaintext` as privileged regardless of the transport.
-
-**Client-certificate verification.** For non-mesh deployments that want mutual
-TLS without a mesh, terminate TLS at the proxy with client-certificate
-verification enabled there. Clavis still sees plain HTTP from the proxy, and
-application-level authorization remains unchanged.
-
-Layering guidance: transport security (TLS/mTLS) protects the channel; Clavis
-scopes and tenant allowlists protect the data. Use both.
-
-## Development
-
-| Command                   | Purpose                                                                                         |
-| ------------------------- | ----------------------------------------------------------------------------------------------- |
-| `pnpm build`              | Compile production build                                                                        |
-| `pnpm typecheck`          | Type-check                                                                                      |
-| `pnpm lint`               | ESLint                                                                                          |
-| `pnpm test`               | Unit tests                                                                                      |
-| `pnpm test:integration`   | Testcontainers integration tests                                                                |
-| `pnpm test:coverage`      | Unit + integration tests, local coverage report, and badge update                               |
-| `pnpm coverage:badge`     | Regenerate `docs/assets/coverage.svg` from `coverage/coverage-summary.json`                     |
-| `pnpm migration:run`      | Run migrations                                                                                  |
-| `pnpm migration:revert`   | Revert the last migration                                                                       |
-| `pnpm migration:generate` | Generate a date-named migration from entity changes against the target database via TypeORM CLI |
-| `pnpm load:smoke`         | Read-only HTTP load smoke                                                                       |
-
-## Security
-
-### Security audit
-
-Audit date: 2026-12-20. Security audit result: **0 high, medium, or critical
-issues**.
-
-| Check                               | Result                                                             |
-| ----------------------------------- | ------------------------------------------------------------------ |
-| `pnpm audit --prod`                 | 0 issues across production dependencies                            |
-| `pnpm audit --audit-level moderate` | 0 issues across all dependencies, including dev and optional        |
-| `pnpm lint`                         | Pass                                                               |
-| `pnpm typecheck`                    | Pass                                                               |
-| `pnpm build`                        | Pass                                                               |
-| `pnpm test:coverage`                | 119 tests passing, 72.4% line coverage                             |
-
-I pinned `minimatch` to `11.0.13` to clear a dev-only low advisory.
-
-### Security notes
-
-- Keep `secrets/` out of Git and container images.
-- Use TLS at the ingress; see [Securing deployments](#securing-deployments) for
-  mTLS patterns.
-- Treat `secret-group:read-plaintext` as a highly privileged scope.
-- Plaintext responses use `Cache-Control: no-store` and are audited.
-- Token responses use `Cache-Control: no-store` and `Pragma: no-cache`.
-- API client secrets are returned once at creation or rotation and stored only
-  as scrypt hashes; they cannot be retrieved from the API afterwards.
-- Keep `CLIENT_ACCESS_TOKEN_TTL_SECONDS` short so a disabled or rotated client
-  loses access quickly.
-- Git destination credentials are encrypted with a separate key and are never
-  returned by the API.
-- Old ciphertext may remain in Git history, forks, caches, and clones even after
-  a file is deleted.
+Clavis is built around a simple idea: **manage secrets centrally, keep stored and Git-projected values encrypted, and deliver standard Kubernetes Secrets where workloads need them.**
