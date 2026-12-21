@@ -457,7 +457,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
             content: {
               type: 'string',
               maxLength: 65536,
-              description: 'Handlebars template in JSON. Substituted output must also be valid JSON.',
+              description: 'Handlebars template in JSON or YAML. Substituted output must be a JSON or YAML object matching the target file format.',
             },
             description: { type: 'string', maxLength: 1024, nullable: true },
           },
@@ -468,7 +468,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
             content: {
               type: 'string',
               maxLength: 65536,
-              description: 'Handlebars template in JSON. Substituted output must also be valid JSON.',
+              description: 'Handlebars template in JSON or YAML. Substituted output must be a JSON or YAML object matching the target file format.',
             },
             description: { type: 'string', maxLength: 1024, nullable: true },
           },

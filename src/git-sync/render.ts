@@ -120,10 +120,33 @@ function validateRenderedDocument(content: string, fileExtension: 'json' | 'yaml
         'Rendered tombstone is missing required metadata',
       );
     }
-  } else {
-    throw new GitSyncError(
-      'INVALID_RENDERED_OUTPUT',
-      'Rendered document has an unsupported kind',
-    );
+  } else if (record.kind === 'EncryptedTenant') {
+    const metadata = record.metadata as Record<string, unknown> | undefined;
+    const encryption = record.encryption as Record<string, unknown> | undefined;
+    const keyVersions = encryption?.keyVersions;
+    if (
+      !metadata ||
+      typeof metadata.id !== 'string' ||
+      typeof metadata.name !== 'string' ||
+      typeof metadata.activeKekVersion !== 'number' ||
+      !encryption ||
+      typeof encryption.provider !== 'string' ||
+      !Array.isArray(keyVersions) ||
+      keyVersions.length === 0 ||
+      !keyVersions.every(
+        (keyVersion) =>
+          keyVersion !== null &&
+          typeof keyVersion === 'object' &&
+          !Array.isArray(keyVersion) &&
+          typeof (keyVersion as Record<string, unknown>).version === 'number' &&
+          typeof (keyVersion as Record<string, unknown>).wrappedKeyMaterial === 'string',
+      )
+    ) {
+      throw new GitSyncError(
+        'INVALID_RENDERED_OUTPUT',
+        'Rendered tenant document is missing required fields',
+      );
+    }
   }
+  // Any other kind is a custom output document and is not constrained here.
 }

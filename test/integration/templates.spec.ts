@@ -81,13 +81,20 @@ describe('Templates API (integration)', () => {
     }
   });
 
-  it('rejects non-JSON template content', async () => {
-    const response = await api()
+  it('rejects template content that is not a valid object', async () => {
+    const scalar = await api()
       .post('/api/v1/templates')
       .set('Authorization', `Bearer ${token}`)
       .send({ name: 'invalid-template', content: 'not json' })
       .expect(400);
-    expect(response.body.message).toContain('valid JSON');
+    expect(scalar.body.message).toContain('JSON or YAML object');
+
+    const malformed = await api()
+      .post('/api/v1/templates')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'malformed-template', content: 'kind: [unclosed' })
+      .expect(400);
+    expect(malformed.body.message).toContain('valid JSON or YAML');
   });
 
   it('creates and reads a valid JSON template', async () => {
@@ -115,6 +122,43 @@ describe('Templates API (integration)', () => {
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(fetched.body.name).toBe('tenant-template');
+  });
+
+  it('accepts YAML template content and renders it for GET responses', async () => {
+    const content = [
+      'kind: Secret',
+      'metadata:',
+      '  name: "{{name}}"',
+      'data:',
+      '  username: "{{metadata.username}}"',
+    ].join('\n');
+    const created = await api()
+      .post('/api/v1/templates')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'yaml-template', content })
+      .expect(201);
+    expect(created.body.content).toBe(content);
+
+    const tenant = await api()
+      .post('/api/v1/tenants')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'yaml-template-tenant')
+      .send({
+        name: 'yaml-tenant',
+        metadata: { username: 'yaml-app' },
+        outputTemplate: 'yaml-template',
+      })
+      .expect(201);
+
+    const templated = await api()
+      .get(`/api/v1/tenants/${tenant.body.id}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(templated.body).toEqual({
+      kind: 'Secret',
+      metadata: { name: 'yaml-tenant' },
+      data: { username: 'yaml-app' },
+    });
   });
 
   it('creates a templated tenant and supports the runtime skip override', async () => {

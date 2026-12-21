@@ -322,7 +322,7 @@ All application routes are under `/api/v1`. The full request and response schema
 | Rendering | Render a database-backed secret group or reverse-render encrypted Git documents |
 | Keys | Rotate tenant keys, list key versions, rewrap secret-group keys, and retire old keys |
 | Git destinations | Configure repositories, test connections, preview changes, sync, and inspect sync status |
-| Templates | Define reusable JSON/Handlebars output templates |
+| Templates | Define reusable JSON/YAML Handlebars output templates |
 | API clients | Register, rotate, disable, and delete machine clients |
 | OAuth | Exchange client credentials for access tokens |
 
@@ -349,7 +349,7 @@ POST /api/v1/oauth/token
 
 ### Templates
 
-Clavis supports reusable Handlebars templates for customizing rendered JSON or YAML output. Templates must contain valid JSON, and the rendered result must also be valid JSON.
+Clavis supports reusable Handlebars templates for customizing rendered JSON or YAML output. Template content may be written in JSON or YAML and must evaluate to an object. The rendered output is parsed as JSON or YAML: for API responses it is returned as a JSON object; for Git projections it must match the target file format (`syncFileExtension`) and parse as an object. Canonical Clavis document kinds (`EncryptedTenant`, `EncryptedSecretGroup`, `EncryptedSecretGroupTombstone`) keep strict field validation; custom kinds are accepted as-is.
 
 Set `outputTemplate` on a tenant or secret group to select a template. Use `skipTemplating=true` on supported read requests to retrieve the canonical response instead.
 
@@ -483,8 +483,8 @@ Last recorded audit: **20 December 2026**.
 | Production dependency audit | No reported issues |
 | Full dependency audit | No reported issues |
 | Lint, typecheck, and build | Passed |
-| Test suite | 120 tests passed |
-| Line coverage | 72.4% |
+| Test suite | 131 tests passed |
+| Line coverage | 73.7% |
 
 ---
 
