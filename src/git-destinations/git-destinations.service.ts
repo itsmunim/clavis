@@ -447,12 +447,14 @@ export class GitDestinationsService {
         },
       });
       const document = toSecretGroupConfigDocument(group);
+      const template =
+        group.skipTemplating || !group.outputTemplateName
+          ? null
+          : await this.templates.getTemplate(group.outputTemplateName);
       const content = renderGitDocument({
         document,
-        outputTemplateContent:
-          group.skipTemplating || !group.outputTemplateName
-            ? null
-            : await this.templates.getTemplateContent(group.outputTemplateName),
+        outputTemplateContent: template?.content ?? null,
+        outputTemplateFormat: template?.format ?? null,
         fileExtension: group.syncFileExtension,
       });
       return { path, format: group.syncFileExtension, content };

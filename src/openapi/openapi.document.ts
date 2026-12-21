@@ -441,7 +441,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
         },
         TemplateCreate: {
           type: 'object',
-          required: ['name', 'content'],
+          required: ['name', 'format', 'content'],
           properties: {
             name: {
               type: 'string',
@@ -454,10 +454,17 @@ export function buildOpenApiDocument(): OpenAPIObject {
               enum: ['handlebars'],
               default: 'handlebars',
             },
+            format: {
+              type: 'string',
+              enum: ['json', 'yaml'],
+              description:
+                'Immutable content and output format. Selects the parser used to validate the template content and the rendered output.',
+            },
             content: {
               type: 'string',
               maxLength: 65536,
-              description: 'Handlebars template in JSON or YAML. Substituted output must be a JSON or YAML object matching the target file format.',
+              description:
+                'Handlebars template in the declared format. The rendered output must be an object in the same format and must match the tenant/group syncFileExtension when used for Git projection.',
             },
             description: { type: 'string', maxLength: 1024, nullable: true },
           },
@@ -468,7 +475,8 @@ export function buildOpenApiDocument(): OpenAPIObject {
             content: {
               type: 'string',
               maxLength: 65536,
-              description: 'Handlebars template in JSON or YAML. Substituted output must be a JSON or YAML object matching the target file format.',
+              description:
+                'New template content in the template format.',
             },
             description: { type: 'string', maxLength: 1024, nullable: true },
           },
@@ -479,6 +487,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
             id: { type: 'string', format: 'uuid' },
             name: { type: 'string' },
             engine: { type: 'string', enum: ['handlebars'] },
+            format: { type: 'string', enum: ['json', 'yaml'] },
             content: { type: 'string' },
             description: { type: 'string', nullable: true },
             version: { type: 'integer' },
@@ -788,10 +797,11 @@ export function buildOpenApiDocument(): OpenAPIObject {
       '/api/v1/templates': {
         post: {
           tags: ['Templates'],
-          summary: 'Create a named Handlebars JSON template',
+          summary: 'Create a named Handlebars template',
           requestBody: jsonBody({ $ref: '#/components/schemas/TemplateCreate' }, {
             name: 'tenant-k8s',
             engine: 'handlebars',
+            format: 'json',
             content: '{"kind":"Secret","metadata":{"name":"{{metadata.name}}"}}',
             description: 'Custom encrypted projection',
           }),

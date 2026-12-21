@@ -2,10 +2,13 @@ import type { AuthPrincipal } from './auth.types.js';
 
 export type TemplateEngine = 'handlebars';
 
+export type TemplateFormat = 'json' | 'yaml';
+
 export interface TemplateResponse {
   id: string;
   name: string;
   engine: TemplateEngine;
+  format: TemplateFormat;
   content: string;
   description: string | null;
   version: number;
@@ -18,6 +21,11 @@ export interface TemplateResponse {
 export interface TemplateListResponse {
   items: TemplateResponse[];
   pagination: { limit: number; offset: number; total: number };
+}
+
+export interface TemplateRenderSource {
+  content: string;
+  format: TemplateFormat;
 }
 
 export interface CreateTemplateInput {
@@ -37,6 +45,7 @@ export interface TemplateRow {
   id: string;
   name: string;
   engine: string;
+  format: TemplateFormat;
   content: string;
   description: string | null;
   version: number;
@@ -48,6 +57,7 @@ export interface TemplateRow {
 
 export interface CreateTemplateDto {
   name: string;
+  format: TemplateFormat;
   content: string;
   description?: string | null;
 }

@@ -340,13 +340,14 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
         fileName: tenant.fileName,
       },
     });
-    const outputTemplateContent =
+    const template =
       tenant.skipTemplating || !tenant.outputTemplateName
         ? null
-        : await this.templates.getTemplateContent(tenant.outputTemplateName);
+        : await this.templates.getTemplate(tenant.outputTemplateName);
     const content = renderGitDocument({
       document: toTenantConfigDocument(tenant, keyVersions),
-      outputTemplateContent,
+      outputTemplateContent: template?.content ?? null,
+      outputTemplateFormat: template?.format ?? null,
       fileExtension: tenant.syncFileExtension,
     });
     return writeGitFileWithRetry({
@@ -386,13 +387,14 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (group.status === 'ACTIVE') {
-      const outputTemplateContent =
+      const template =
         group.skipTemplating || !group.outputTemplateName
           ? null
-          : await this.templates.getTemplateContent(group.outputTemplateName);
+          : await this.templates.getTemplate(group.outputTemplateName);
       const content = renderGitDocument({
         document: toSecretGroupConfigDocument(group),
-        outputTemplateContent,
+        outputTemplateContent: template?.content ?? null,
+        outputTemplateFormat: template?.format ?? null,
         fileExtension: group.syncFileExtension,
       });
       return writeGitFileWithRetry({
@@ -414,6 +416,10 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       return null;
     }
 
+    const template =
+      group.skipTemplating || !group.outputTemplateName
+        ? null
+        : await this.templates.getTemplate(group.outputTemplateName);
     const content = renderGitDocument({
       document: buildTombstoneDocument({
         tenantId: group.tenantId,
@@ -422,10 +428,8 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
         revision: group.revision,
         deletedAt: group.updatedAt,
       }),
-      outputTemplateContent:
-        group.skipTemplating || !group.outputTemplateName
-          ? null
-          : await this.templates.getTemplateContent(group.outputTemplateName),
+      outputTemplateContent: template?.content ?? null,
+      outputTemplateFormat: template?.format ?? null,
       fileExtension: group.syncFileExtension,
     });
     return writeGitFileWithRetry({

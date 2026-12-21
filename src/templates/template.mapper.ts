@@ -6,6 +6,7 @@ export function toTemplateResponse(entity: TemplateEntity): TemplateResponse {
     id: entity.id,
     name: entity.name,
     engine: entity.engine,
+    format: entity.format,
     content: entity.content,
     description: entity.description,
     version: entity.version,

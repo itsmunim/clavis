@@ -6,12 +6,13 @@ import {
   PrimaryGeneratedColumn,
   Unique,
 } from 'typeorm';
-import type { TemplateEngine } from '../../types/index.js';
+import type { TemplateEngine, TemplateFormat } from '../../types/index.js';
 
 @Entity({ name: 'templates' })
 @Unique('templates_name_unique', ['name'])
 @Index('templates_name_idx', ['name'])
 @Check("templates_engine_check", "engine IN ('handlebars')")
+@Check("templates_format_check", "format IN ('json', 'yaml')")
 @Check('templates_version_check', 'version >= 1')
 export class TemplateEntity {
   @PrimaryGeneratedColumn('uuid')
@@ -22,6 +23,9 @@ export class TemplateEntity {
 
   @Column({ type: 'text', default: 'handlebars' })
   engine!: TemplateEngine;
+
+  @Column({ type: 'text', default: 'json' })
+  format!: TemplateFormat;
 
   @Column({ type: 'text' })
   content!: string;

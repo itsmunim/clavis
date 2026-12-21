@@ -81,20 +81,31 @@ describe('Templates API (integration)', () => {
     }
   });
 
-  it('rejects template content that is not a valid object', async () => {
+  it('rejects template content that is not a valid object in the declared format', async () => {
     const scalar = await api()
       .post('/api/v1/templates')
       .set('Authorization', `Bearer ${token}`)
-      .send({ name: 'invalid-template', content: 'not json' })
+      .send({ name: 'invalid-template', format: 'json', content: 'not json' })
       .expect(400);
-    expect(scalar.body.message).toContain('JSON or YAML object');
+    expect(scalar.body.message).toContain('valid JSON');
 
     const malformed = await api()
       .post('/api/v1/templates')
       .set('Authorization', `Bearer ${token}`)
-      .send({ name: 'malformed-template', content: 'kind: [unclosed' })
+      .send({ name: 'malformed-template', format: 'yaml', content: 'kind: [unclosed' })
       .expect(400);
-    expect(malformed.body.message).toContain('valid JSON or YAML');
+    expect(malformed.body.message).toContain('valid YAML');
+
+    const yamlContentDeclaredJson = await api()
+      .post('/api/v1/templates')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        name: 'mismatched-template',
+        format: 'json',
+        content: 'kind: Secret\nmetadata:\n  name: "{{name}}"\n',
+      })
+      .expect(400);
+    expect(yamlContentDeclaredJson.body.message).toContain('valid JSON');
   });
 
   it('creates and reads a valid JSON template', async () => {
@@ -103,6 +114,7 @@ describe('Templates API (integration)', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({
         name: 'tenant-template',
+        format: 'json',
         content: JSON.stringify({
           kind: 'Secret',
           metadata: { name: '{{name}}' },
@@ -135,9 +147,10 @@ describe('Templates API (integration)', () => {
     const created = await api()
       .post('/api/v1/templates')
       .set('Authorization', `Bearer ${token}`)
-      .send({ name: 'yaml-template', content })
+      .send({ name: 'yaml-template', format: 'yaml', content })
       .expect(201);
     expect(created.body.content).toBe(content);
+    expect(created.body.format).toBe('yaml');
 
     const tenant = await api()
       .post('/api/v1/tenants')

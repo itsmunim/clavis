@@ -5,20 +5,29 @@ import {
 } from './handlebars-renderer.js';
 
 describe('validateTemplateContent', () => {
-  it('accepts JSON and YAML object content', () => {
+  it('validates JSON content only with the declared json format', () => {
     const json = JSON.stringify({ kind: 'Secret', name: '{{name}}' });
-    expect(validateTemplateContent(json)).toBe(json);
+    expect(validateTemplateContent(json, 'json')).toBe(json);
+    expect(() => validateTemplateContent('kind: Secret\nmetadata:\n  name: "{{name}}"\n', 'json')).toThrow(
+      /valid JSON/,
+    );
+  });
 
+  it('validates YAML content only with the declared yaml format', () => {
     const yaml = 'kind: Secret\nmetadata:\n  name: "{{name}}"\n';
-    expect(validateTemplateContent(yaml)).toBe(yaml);
+    expect(validateTemplateContent(yaml, 'yaml')).toBe(yaml);
+    expect(() => validateTemplateContent('kind: [unclosed', 'yaml')).toThrow(/valid YAML/);
   });
 
   it('rejects non-object and malformed content', () => {
-    expect(() => validateTemplateContent('not json')).toThrow(/JSON or YAML object/);
-    expect(() => validateTemplateContent('[1, 2]')).toThrow(/JSON or YAML object/);
-    expect(() => validateTemplateContent('kind: [unclosed')).toThrow(/valid JSON or YAML/);
-    expect(() => validateTemplateContent('')).toThrow(/non-empty string/);
-    expect(() => validateTemplateContent('kind: "{{#if x}}unterminated"')).toThrow(/Handlebars/);
+    expect(() => validateTemplateContent('not json', 'json')).toThrow(/valid JSON/);
+    expect(() => validateTemplateContent('not json', 'yaml')).toThrow(/YAML object/);
+    expect(() => validateTemplateContent('[1, 2]', 'json')).toThrow(/JSON object/);
+    expect(() => validateTemplateContent('[1, 2]', 'yaml')).toThrow(/YAML object/);
+    expect(() => validateTemplateContent('', 'json')).toThrow(/non-empty string/);
+    expect(() => validateTemplateContent('kind: "{{#if x}}unterminated"', 'yaml')).toThrow(
+      /Handlebars/,
+    );
   });
 });
 
@@ -28,7 +37,7 @@ describe('renderHandlebarsTemplate', () => {
       kind: 'Secret',
       metadata: { name: '{{name}}' },
     });
-    expect(renderHandlebarsTemplate(template, { name: 'acme' })).toEqual({
+    expect(renderHandlebarsTemplate(template, { name: 'acme' }, 'json')).toEqual({
       kind: 'Secret',
       metadata: { name: 'acme' },
     });
@@ -44,10 +53,14 @@ describe('renderHandlebarsTemplate', () => {
       '    ciphertext: "{{encryption.ciphertext}}"',
     ].join('\n');
     expect(
-      renderHandlebarsTemplate(template, {
-        name: 'acme',
-        encryption: { ciphertext: 'abc' },
-      }),
+      renderHandlebarsTemplate(
+        template,
+        {
+          name: 'acme',
+          encryption: { ciphertext: 'abc' },
+        },
+        'yaml',
+      ),
     ).toEqual({
       apiVersion: 'example.io/v1',
       kind: 'ChoreonSG',
@@ -55,12 +68,31 @@ describe('renderHandlebarsTemplate', () => {
     });
   });
 
-  it('rejects missing context, non-object output and oversized output', () => {
-    expect(() => renderHandlebarsTemplate('kind: Secret\nname: "{{missing}}"', {})).toThrow(
-      /rendering failed/i,
+  it('renders the json helper inline in JSON and YAML', () => {
+    const context = { nested: { a: 1, b: 'two' }, name: 'acme' };
+
+    const jsonTemplate = '{"name":"{{name}}","nested":{{json nested}} }';
+    expect(renderHandlebarsTemplate(jsonTemplate, context, 'json')).toEqual({
+      name: 'acme',
+      nested: { a: 1, b: 'two' },
+    });
+
+    const yamlTemplate = 'name: "{{name}}"\nnested: {{json nested}}\n';
+    expect(renderHandlebarsTemplate(yamlTemplate, context, 'yaml')).toEqual({
+      name: 'acme',
+      nested: { a: 1, b: 'two' },
+    });
+  });
+
+  it('rejects missing context and non-object output', () => {
+    expect(() =>
+      renderHandlebarsTemplate('kind: Secret\nname: "{{missing}}"', {}, 'yaml'),
+    ).toThrow(/rendering failed/i);
+    expect(() => renderHandlebarsTemplate('plain {{name}}', { name: 'x' }, 'yaml')).toThrow(
+      /YAML object/,
     );
-    expect(() => renderHandlebarsTemplate('plain {{name}}', { name: 'x' })).toThrow(
-      /JSON or YAML object/,
+    expect(() => renderHandlebarsTemplate('plain {{name}}', { name: 'x' }, 'json')).toThrow(
+      /valid JSON/,
     );
   });
 });

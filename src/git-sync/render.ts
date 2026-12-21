@@ -3,6 +3,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import type {
   EncryptedSecretGroupConfig,
   EncryptedTenantConfig,
+  TemplateFormat,
   TombstoneDocument,
 } from '../types/index.js';
 import { GitSyncError } from './git-sync.error.js';
@@ -37,13 +38,20 @@ export function buildTombstoneDocument(input: {
 export function renderGitDocument(input: {
   document: EncryptedSecretGroupConfig | EncryptedTenantConfig | TombstoneDocument;
   outputTemplateContent: string | null;
+  outputTemplateFormat: TemplateFormat | null;
   fileExtension: 'json' | 'yaml';
 }): string {
-  const { document, outputTemplateContent, fileExtension } = input;
+  const { document, outputTemplateContent, outputTemplateFormat, fileExtension } = input;
   if (!outputTemplateContent) {
     return fileExtension === 'json'
       ? `${JSON.stringify(document, null, 2)}\n`
       : stringifyYaml(document);
+  }
+  if (!outputTemplateFormat || outputTemplateFormat !== fileExtension) {
+    throw new GitSyncError(
+      'TEMPLATE_FORMAT_MISMATCH',
+      `Template format ${outputTemplateFormat ?? 'unknown'} does not match output file format ${fileExtension}`,
+    );
   }
 
   const encryption =
@@ -53,6 +61,8 @@ export function renderGitDocument(input: {
     kind: document.kind,
     metadata: document.metadata,
     ...(encryption ? { encryption, data: encryption.ciphertext } : {}),
+    ...(document.kind === 'EncryptedTenant' ? { tenantDocument: document } : {}),
+    ...(document.kind === 'EncryptedSecretGroup' ? { secretGroupDocument: document } : {}),
   };
   try {
     const rendered = renderHandlebarsTemplateString(outputTemplateContent, context);

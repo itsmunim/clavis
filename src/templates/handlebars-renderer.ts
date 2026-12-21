@@ -1,28 +1,34 @@
 import { BadRequestException } from '@nestjs/common';
 import Handlebars from 'handlebars';
 import { parse as parseYaml } from 'yaml';
+import type { TemplateFormat } from '../types/index.js';
 
 const MAX_TEMPLATE_LENGTH = 65536;
 const MAX_RENDERED_LENGTH = 1024 * 1024;
 
-function parseDocument(content: string, invalidMessage: string, objectMessage: string): Record<string, unknown> {
+Handlebars.registerHelper('json', (value: unknown) =>
+  new Handlebars.SafeString(JSON.stringify(value) ?? 'null'),
+);
+
+function parseAsFormat(
+  content: string,
+  format: TemplateFormat,
+  label: string,
+): Record<string, unknown> {
+  const formatName = format === 'json' ? 'JSON' : 'YAML';
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content);
+    parsed = format === 'json' ? JSON.parse(content) : parseYaml(content);
   } catch {
-    try {
-      parsed = parseYaml(content);
-    } catch {
-      throw new BadRequestException(invalidMessage);
-    }
+    throw new BadRequestException(`${label} must be valid ${formatName}`);
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new BadRequestException(objectMessage);
+    throw new BadRequestException(`${label} must be a ${formatName} object`);
   }
   return parsed as Record<string, unknown>;
 }
 
-export function validateTemplateContent(content: unknown): string {
+export function validateTemplateContent(content: unknown, format: TemplateFormat): string {
   if (typeof content !== 'string' || content.trim().length === 0) {
     throw new BadRequestException('Template content must be a non-empty string');
   }
@@ -30,11 +36,7 @@ export function validateTemplateContent(content: unknown): string {
     throw new BadRequestException('Template content is too large');
   }
 
-  parseDocument(
-    content,
-    'Template content must be valid JSON or YAML',
-    'Template content must be a JSON or YAML object',
-  );
+  parseAsFormat(content, format, 'Template content');
 
   try {
     Handlebars.parse(content);
@@ -68,11 +70,8 @@ export function renderHandlebarsTemplateString(
 export function renderHandlebarsTemplate(
   content: string,
   context: Record<string, unknown>,
+  format: TemplateFormat,
 ): Record<string, unknown> {
   const rendered = renderHandlebarsTemplateString(content, context);
-  return parseDocument(
-    rendered,
-    'Rendered template output must be valid JSON or YAML',
-    'Rendered template output must be a JSON or YAML object',
-  );
+  return parseAsFormat(rendered, format, 'Rendered template output');
 }

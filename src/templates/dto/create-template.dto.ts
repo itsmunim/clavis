@@ -9,6 +9,9 @@ export class CreateTemplateDto {
   @IsIn(['handlebars'])
   engine?: 'handlebars';
 
+  @IsIn(['json', 'yaml'])
+  format!: 'json' | 'yaml';
+
   @IsString()
   @MinLength(1)
   @MaxLength(65536)

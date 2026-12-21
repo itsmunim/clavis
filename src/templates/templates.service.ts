@@ -33,7 +33,7 @@ export class TemplatesService {
 
   async create(input: CreateTemplateInput): Promise<TemplateResponse> {
     const name = validateTemplateName(input.dto.name);
-    const content = validateTemplateContent(input.dto.content);
+    const content = validateTemplateContent(input.dto.content, input.dto.format);
     const description =
       input.dto.description === undefined
         ? null
@@ -44,6 +44,7 @@ export class TemplatesService {
       id: randomUUID(),
       name,
       engine: 'handlebars',
+      format: input.dto.format,
       content,
       description,
       version: 1,
@@ -65,7 +66,7 @@ export class TemplatesService {
             resourceId: template.name,
             requestId: input.requestId,
             outcome: 'SUCCESS',
-            metadata: { name, contentBytes: Buffer.byteLength(content, 'utf8') },
+            metadata: { name, format: input.dto.format, contentBytes: Buffer.byteLength(content, 'utf8') },
           },
           manager,
         );
@@ -105,7 +106,7 @@ export class TemplatesService {
 
       const content =
         input.dto.content !== undefined
-          ? validateTemplateContent(input.dto.content)
+          ? validateTemplateContent(input.dto.content, template.format)
           : template.content;
       const description =
         input.dto.description !== undefined

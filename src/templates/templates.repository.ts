@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import type {
   TemplateReferenceRow,
+  TemplateRenderSource,
   TemplateSecretGroupReferenceRow,
 } from '../types/index.js';
 import { renderHandlebarsTemplate } from './handlebars-renderer.js';
@@ -42,15 +43,15 @@ export class TemplatesRepository {
     if (!template) {
       throw new Error(`Template not found: ${name}`);
     }
-    return renderHandlebarsTemplate(template.content, context);
+    return renderHandlebarsTemplate(template.content, context, template.format);
   }
 
-  async getTemplateContent(
+  async getTemplate(
     name: string,
     manager?: EntityManager,
-  ): Promise<string | null> {
+  ): Promise<TemplateRenderSource | null> {
     const template = await this.findByName(name, manager);
-    return template?.content ?? null;
+    return template ? { content: template.content, format: template.format } : null;
   }
 
   async insert(entity: TemplateEntity, manager?: EntityManager): Promise<void> {

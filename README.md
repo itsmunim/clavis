@@ -274,6 +274,19 @@ Clavis provides its own OAuth2-compatible client-credentials flow. Access tokens
 
 To register the first client, an operator mints a **bootstrap token** from the signing key (`./scripts/generate-bootstrap-token.mjs`, 1-hour expiry). It deliberately carries only the `client:manage` scope and no tenant access, so it can enroll or rotate clients but cannot read secrets or modify other resources.
 
+For long-lived host-side consumers that cannot use client credentials (for example a GitOps renderer that only needs to render encrypted documents), mint a scoped token directly from the signing key:
+
+```sh
+node scripts/generate-scoped-token.mjs \
+  --subject gitops-renderer \
+  --scopes secret-group:read-plaintext \
+  --tenants <tenant-uuid> \
+  --ttl-hours 720 \
+  --out secrets/renderer-token
+```
+
+Scoped tokens carry an explicit subject, scopes, tenants, and TTL. They cannot be revoked before expiry, so prefer API clients where possible and keep scopes narrow.
+
 The setup flow is:
 
 1. Generate the signing keys and bootstrap token.
@@ -349,7 +362,18 @@ POST /api/v1/oauth/token
 
 ### Templates
 
-Clavis supports reusable Handlebars templates for customizing rendered JSON or YAML output. Template content may be written in JSON or YAML and must evaluate to an object. The rendered output is parsed as JSON or YAML: for API responses it is returned as a JSON object; for Git projections it must match the target file format (`syncFileExtension`) and parse as an object. Canonical Clavis document kinds (`EncryptedTenant`, `EncryptedSecretGroup`, `EncryptedSecretGroupTombstone`) keep strict field validation; custom kinds are accepted as-is.
+Clavis supports reusable Handlebars templates for customizing rendered JSON or YAML output. Register each template with `format: "json"` or `format: "yaml"`; the format is immutable and deterministically selects the parser used for both template content validation and rendered output (there is no JSON/YAML fallback). Content and rendered output must parse as an object in the declared format. For Git projections the tenant/group `syncFileExtension` must match the template format.
+
+Canonical Clavis document kinds (`EncryptedTenant`, `EncryptedSecretGroup`, `EncryptedSecretGroupTombstone`) keep strict field validation; any other kind is accepted as a custom output document. The Git projection template context includes the usual fields plus `tenantDocument` (tenant projections) and `secretGroupDocument` (secret-group projections); use the `json` helper to embed a canonical document verbatim, for example:
+
+```yaml
+apiVersion: example.io/v1
+kind: ChoreonSG
+spec:
+  secretManager: {{json secretGroupDocument}}
+```
+
+In JSON templates, put a space before the closing brace after a helper call (`{{json secretGroupDocument}} }`) to avoid `}}}` being parsed as an unescaped close.
 
 Set `outputTemplate` on a tenant or secret group to select a template. Use `skipTemplating=true` on supported read requests to retrieve the canonical response instead.
 
@@ -483,8 +507,8 @@ Last recorded audit: **20 December 2026**.
 | Production dependency audit | No reported issues |
 | Full dependency audit | No reported issues |
 | Lint, typecheck, and build | Passed |
-| Test suite | 131 tests passed |
-| Line coverage | 73.7% |
+| Test suite | 135 tests passed |
+| Line coverage | 73.8% |
 
 ---
 
