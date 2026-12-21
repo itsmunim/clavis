@@ -37,6 +37,16 @@ export interface GitWriteResult {
   sha: string | null;
 }
 
+export interface GitFileChange {
+  path: string;
+  /** File content, or null to delete the file. */
+  content: string | null;
+}
+
+export interface GitCommitFilesResult {
+  sha: string | null;
+}
+
 export interface GitSyncProvider {
   readonly name: GitProviderName;
   testConnection(config: GitDestinationRuntimeConfig): Promise<GitConnectionTestResult>;
@@ -54,6 +64,11 @@ export interface GitSyncProvider {
     commitMessage: string,
     existing: GitRemoteFile,
   ): Promise<void>;
+  commitFiles(
+    config: GitDestinationRuntimeConfig,
+    changes: GitFileChange[],
+    commitMessage: string,
+  ): Promise<GitCommitFilesResult>;
 }
 
 export interface HttpResponse {
@@ -141,4 +156,37 @@ export interface GitSyncDestinationError {
   destinationId: string;
   code: string;
   retryable: boolean;
+}
+
+export interface GitDestinationBatchRow {
+  destination_id: string;
+  flush_at: Date;
+  status: string;
+  locked_by: string | null;
+  locked_until: Date | null;
+}
+
+export interface GitBatchEventRow {
+  id: string;
+  aggregate_type: string;
+  aggregate_id: string;
+  tenant_id: string;
+  event_type: string;
+  payload: Record<string, unknown>;
+  depends_on_event_id: string | null;
+  attempts: number;
+  created_at: Date;
+}
+
+export interface GitBatchFileChange {
+  event: { id: string };
+  path: string;
+  content: string | null;
+}
+
+export interface GitBatchOutcome {
+  processed: number;
+  completed: number;
+  failed: number;
+  commits: number;
 }

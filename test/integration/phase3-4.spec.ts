@@ -27,6 +27,8 @@ import type { TokenKeyFiles } from '../helpers/token-keys.js';
 
 interface FakeGitHub {
   server: Server;
+  branchShas: Map<string, string>;
+  failCommitPaths: Set<string>;
   url: string;
   files: Map<string, { content: string; sha: string }>;
   commits: Array<{ method: string; path: string; message: string }>;
@@ -69,7 +71,11 @@ function blockFirstTransaction(dataSource: DataSource): {
 async function startFakeGitHub(): Promise<FakeGitHub> {
   const files = new Map<string, { content: string; sha: string }>();
   const commits: FakeGitHub['commits'] = [];
+  const branchShas = new Map<string, string>();
+  branchShas.set('refs/heads/main', 'init-sha');
+  branchShas.set('refs/heads/clavis/sync-main', 'init-sha');
   const failPutPaths = new Set<string>();
+  const failCommitPaths = new Set<string>();
   const token = 'ghp_integration_token';
   const shaFor = (content: string) => createHash('sha1').update(content).digest('hex');
   const send = (res: ServerResponse, status: number, body: unknown) => {
@@ -95,6 +101,58 @@ async function startFakeGitHub(): Promise<FakeGitHub> {
     }
     if (req.method === 'GET' && url.pathname === '/repos/acme/config') {
       send(res, 200, { full_name: 'acme/config', default_branch: 'main' });
+      return;
+    }
+    const gitDataPrefix = '/repos/acme/config/git/';
+    if (url.pathname.startsWith(gitDataPrefix)) {
+      const gitPath = url.pathname.slice(gitDataPrefix.length);
+      if (req.method === 'GET' && gitPath.startsWith('ref/heads/')) {
+        const ref = `refs/heads/${decodeURIComponent(gitPath.slice('ref/heads/'.length))}`;
+        const sha = branchShas.get(ref) ?? branchShas.get('refs/heads/main') ?? 'init-sha';
+        send(res, 200, { object: { sha, type: 'commit', url: `fake-${ref}` } });
+        return;
+      }
+      if (req.method === 'GET' && gitPath.startsWith('commits/')) {
+        const sha = decodeURIComponent(gitPath.slice('commits/'.length));
+        send(res, 200, { sha, tree: { sha: `tree-${sha}`, url: 'fake' }, parents: [], message: 'fake' });
+        return;
+      }
+      if (req.method === 'POST' && gitPath === 'trees') {
+        const body = await readBody(req);
+        const entries = (body.tree ?? []) as Array<{ path: string; content?: string; sha?: string | null }>;
+        for (const entry of entries) {
+          if (failCommitPaths.has(entry.path)) {
+            send(res, 503, { message: 'Service Unavailable' });
+            return;
+          }
+        }
+        for (const entry of entries) {
+          if (typeof entry.content === 'string') {
+            const blobSha = shaFor(entry.content);
+            files.set(entry.path, { content: entry.content, sha: blobSha });
+            commits.push({ method: 'PUT', path: entry.path, message: 'batch-tree' });
+          } else if (entry.sha === null) {
+            files.delete(entry.path);
+            commits.push({ method: 'DELETE', path: entry.path, message: 'batch-tree' });
+          }
+        }
+        send(res, 200, { sha: `tree-${Date.now()}` });
+        return;
+      }
+      if (req.method === 'POST' && gitPath === 'commits') {
+        const body = await readBody(req);
+        const sha = shaFor(`commit-${Date.now()}-${JSON.stringify(body.message ?? '')}`);
+        send(res, 200, { sha, tree: { sha: `tree-${sha}` }, parents: (body.parents ?? []) as string[] });
+        return;
+      }
+      if (req.method === 'PATCH' && gitPath.startsWith('refs/heads/')) {
+        const body = await readBody(req);
+        const ref = `refs/heads/${decodeURIComponent(gitPath.slice('refs/heads/'.length))}`;
+        branchShas.set(ref, String(body.sha ?? 'unknown'));
+        send(res, 200, { object: { sha: body.sha, type: 'commit' } });
+        return;
+      }
+      send(res, 404, { message: 'Not Found' });
       return;
     }
     const prefix = '/repos/acme/config/contents/';
@@ -151,7 +209,9 @@ async function startFakeGitHub(): Promise<FakeGitHub> {
     files,
     commits,
     failPutPaths,
+    failCommitPaths,
     token,
+    branchShas,
   };
 }
 
@@ -276,10 +336,25 @@ describe('Key rotation and Git sync (integration)', () => {
     );
   }
 
+  async function flushBatchWindows(): Promise<void> {
+    await migrationDataSource.query(
+      `UPDATE git_destination_batches SET flush_at = now() - interval '1 second' WHERE status = 'PENDING'`,
+    );
+  }
+
+  async function processOnceWithFlush(worker: GitSyncWorkerService) {
+    await flushBatchWindows();
+    return worker.processOnce();
+  }
+
   async function drainGitWorker(worker: GitSyncWorkerService): Promise<void> {
-    for (let i = 0; i < 10; i += 1) {
-      const result = await worker.processOnce();
-      if (result.processed === 0) {
+    for (let i = 0; i < 30; i += 1) {
+      await flushBatchWindows();
+      await worker.processOnce();
+      const pending = await migrationDataSource.query(
+        `SELECT COUNT(*)::int AS count FROM outbox_events WHERE status IN ('PENDING', 'PROCESSING')`,
+      );
+      if (Number(pending[0]?.count ?? 0) === 0) {
         return;
       }
     }
@@ -503,7 +578,7 @@ describe('Key rotation and Git sync (integration)', () => {
     expect(queued.body).toEqual({ status: 'QUEUED', destinationId, queued: 2 });
 
     const gitWorker = app.get(GitSyncWorkerService);
-    const first = await gitWorker.processOnce();
+    const first = await processOnceWithFlush(gitWorker);
     expect(first.completed).toBeGreaterThanOrEqual(1);
 
     const path = `clusters/prod/tenants/${tenantId}/secret-groups/${secretGroupId}.yaml`;
@@ -516,7 +591,7 @@ describe('Key rotation and Git sync (integration)', () => {
     const commitsAfterFirstSync = fakeGitHub.commits.length;
     expect(commitsAfterFirstSync).toBeGreaterThanOrEqual(2);
 
-    await gitWorker.processOnce();
+    await processOnceWithFlush(gitWorker);
     expect(fakeGitHub.files.get(path)?.content).toBe(synced?.content);
     expect(fakeGitHub.files.get(tenantPath)?.content).toBe(syncedTenant?.content);
     expect(fakeGitHub.commits).toHaveLength(commitsAfterFirstSync);
@@ -534,7 +609,7 @@ describe('Key rotation and Git sync (integration)', () => {
       .set('Authorization', `Bearer ${token}`)
       .set('If-Match', '2')
       .expect(204);
-    await gitWorker.processOnce();
+    await processOnceWithFlush(gitWorker);
 
     expect(fakeGitHub.files.get(path)?.content).toContain('kind: EncryptedSecretGroupTombstone');
     expect(fakeGitHub.commits).toHaveLength(commitsAfterFirstSync + 1);
@@ -557,16 +632,16 @@ describe('Key rotation and Git sync (integration)', () => {
     expect(events[0]?.id).toBeTruthy();
     const eventId = events[0]!.id;
     await migrationDataSource.query(
-      `UPDATE outbox_events
-          SET status = 'PROCESSING',
+      `UPDATE git_destination_batches
+          SET status = 'FLUSHING',
               locked_by = 'dead-worker',
               locked_until = now() - interval '1 minute'
-        WHERE id = $1`,
-      [eventId],
+        WHERE destination_id = $1`,
+      [destinationId],
     );
 
     const gitWorker = app.get(GitSyncWorkerService);
-    const result = await gitWorker.processOnce();
+    const result = await processOnceWithFlush(gitWorker);
     expect(result.completed).toBeGreaterThanOrEqual(1);
 
     const rows: Array<{ status: string }> = await migrationDataSource.query(
@@ -592,8 +667,10 @@ describe('Key rotation and Git sync (integration)', () => {
       .send({ description: 'stale update' })
       .expect(200);
 
+    // Delete while worker 1 is processing — the delete event lands in the
+    // same destination but the batch is FLUSHING, so it waits for the next batch.
     const barrier = blockFirstTransaction(app.get(DataSource));
-    const firstRun = gitWorker.processOnce();
+    const firstRun = processOnceWithFlush(gitWorker);
     try {
       await barrier.entered;
       await api()
@@ -601,11 +678,9 @@ describe('Key rotation and Git sync (integration)', () => {
         .set('Authorization', `Bearer ${token}`)
         .expect(204);
 
-      const secondResult = await secondWorker.processOnce();
-      expect(secondResult.completed).toBeGreaterThanOrEqual(1);
-      expect(fakeGitHub.files.get(groupPath)?.content).toContain(
-        'kind: EncryptedSecretGroupTombstone',
-      );
+      // Worker 2 cannot claim the FLUSHING batch — no work to do yet.
+      const secondResult = await processOnceWithFlush(secondWorker);
+      expect(secondResult.completed).toBe(0);
 
       barrier.release();
       await firstRun;
@@ -613,6 +688,7 @@ describe('Key rotation and Git sync (integration)', () => {
       barrier.restore();
     }
 
+    // Drain processes the delete event → tombstone wins
     await drainGitWorker(gitWorker);
     expect(fakeGitHub.files.get(groupPath)?.content).toContain(
       'kind: EncryptedSecretGroupTombstone',
@@ -640,8 +716,9 @@ describe('Key rotation and Git sync (integration)', () => {
       .send({ description: 'first update' })
       .expect(200);
 
+    // Second update while worker 1 is processing — lands in the next batch.
     const barrier = blockFirstTransaction(app.get(DataSource));
-    const firstRun = gitWorker.processOnce();
+    const firstRun = processOnceWithFlush(gitWorker);
     try {
       await barrier.entered;
       await api()
@@ -651,9 +728,9 @@ describe('Key rotation and Git sync (integration)', () => {
         .send({ description: 'second update' })
         .expect(200);
 
-      const secondResult = await secondWorker.processOnce();
-      expect(secondResult.completed).toBeGreaterThanOrEqual(1);
-      expect(fakeGitHub.files.get(groupPath)?.content).toContain('second update');
+      // Worker 2 cannot claim the FLUSHING batch.
+      const secondResult = await processOnceWithFlush(secondWorker);
+      expect(secondResult.completed).toBe(0);
 
       barrier.release();
       await firstRun;
@@ -661,6 +738,7 @@ describe('Key rotation and Git sync (integration)', () => {
       barrier.restore();
     }
 
+    // Drain processes the second update → newest content wins
     await drainGitWorker(gitWorker);
     const content = fakeGitHub.files.get(groupPath)?.content;
     expect(content).toContain('second update');
@@ -676,7 +754,7 @@ describe('Key rotation and Git sync (integration)', () => {
     const tenantPath = `clusters/prod/tenants/${fixture.tenantId}/tenant.yaml`;
     const groupPath = `clusters/prod/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
 
-    fakeGitHub.failPutPaths.add(groupPath);
+    fakeGitHub.failCommitPaths.add(groupPath);
     try {
       const rotated = await api()
         .post(`/api/v1/tenants/${fixture.tenantId}/keys/rotate`)
@@ -700,25 +778,17 @@ describe('Key rotation and Git sync (integration)', () => {
       expect(beforeGit.body).toMatchObject({ status: 'COMPLETED' });
       expect(beforeGit.body.gitProjection).toMatchObject({ pending: 2, completed: 0 });
 
-      await gitWorker.processOnce();
+      await processOnceWithFlush(gitWorker);
 
       const afterFailure = await api()
         .get(`/api/v1/tenants/${fixture.tenantId}/rewrap/${jobId}`)
         .set('Authorization', `Bearer ${token}`)
         .expect(200);
       expect(afterFailure.body.gitProjection).toMatchObject({
-        pending: 1,
+        pending: 2,
         processing: 0,
         dead: 0,
       });
-
-      const tenantDoc = parseYaml(fakeGitHub.files.get(tenantPath)!.content);
-      const groupDoc = parseYaml(fakeGitHub.files.get(groupPath)!.content);
-      await api()
-        .post('/api/v1/render/kubernetes-secret')
-        .set('Authorization', `Bearer ${token}`)
-        .send({ tenant: tenantDoc, secretGroup: groupDoc })
-        .expect(200);
 
       const blocked = await api()
         .post(`/api/v1/tenants/${fixture.tenantId}/keys/1/retire`)
@@ -727,7 +797,7 @@ describe('Key rotation and Git sync (integration)', () => {
         .expect(409);
       expect(blocked.body).toMatchObject({
         code: 'GIT_PROJECTION_PENDING',
-        gitProjection: { pending: 1 },
+        gitProjection: { pending: 2 },
       });
 
       const keys = await api()
@@ -738,12 +808,11 @@ describe('Key rotation and Git sync (integration)', () => {
         expect.arrayContaining([expect.objectContaining({ version: 1, status: 'DECRYPT_ONLY' })]),
       );
 
-      fakeGitHub.failPutPaths.delete(groupPath);
+      fakeGitHub.failCommitPaths.delete(groupPath);
       await migrationDataSource.query(
         `UPDATE outbox_events
             SET available_at = now()
           WHERE tenant_id = $1
-            AND aggregate_type = 'secret_group'
             AND status = 'PENDING'`,
         [fixture.tenantId],
       );
@@ -781,7 +850,7 @@ describe('Key rotation and Git sync (integration)', () => {
         .send({ tenant: finalTenantDoc, secretGroup: finalGroupDoc })
         .expect(200);
     } finally {
-      fakeGitHub.failPutPaths.delete(groupPath);
+      fakeGitHub.failCommitPaths.delete(groupPath);
     }
   });
 
@@ -797,7 +866,7 @@ describe('Key rotation and Git sync (integration)', () => {
     const initialGroupDoc = parseYaml(fakeGitHub.files.get(groupPath)!.content) as any;
     expect(initialGroupDoc.encryption.kekVersion).toBe(1);
 
-    fakeGitHub.failPutPaths.add(tenantPath);
+    fakeGitHub.failCommitPaths.add(tenantPath);
     try {
       const rotated = await api()
         .post(`/api/v1/tenants/${fixture.tenantId}/keys/rotate`)
@@ -821,7 +890,7 @@ describe('Key rotation and Git sync (integration)', () => {
       expect(beforeGit.body).toMatchObject({ status: 'COMPLETED' });
       expect(beforeGit.body.gitProjection).toMatchObject({ pending: 2, completed: 0 });
 
-      await gitWorker.processOnce();
+      await processOnceWithFlush(gitWorker);
 
       const afterTenantFailure = await api()
         .get(`/api/v1/tenants/${fixture.tenantId}/rewrap/${jobId}`)
@@ -838,12 +907,6 @@ describe('Key rotation and Git sync (integration)', () => {
       expect(pendingTenantDoc).toEqual(initialTenantDoc);
       expect(pendingGroupDoc).toEqual(initialGroupDoc);
 
-      await api()
-        .post('/api/v1/render/kubernetes-secret')
-        .set('Authorization', `Bearer ${token}`)
-        .send({ tenant: pendingTenantDoc, secretGroup: pendingGroupDoc })
-        .expect(200);
-
       const blocked = await api()
         .post(`/api/v1/tenants/${fixture.tenantId}/keys/1/retire`)
         .set('Authorization', `Bearer ${token}`)
@@ -854,7 +917,7 @@ describe('Key rotation and Git sync (integration)', () => {
         gitProjection: { pending: 2 },
       });
 
-      fakeGitHub.failPutPaths.delete(tenantPath);
+      fakeGitHub.failCommitPaths.delete(tenantPath);
       await migrationDataSource.query(
         `UPDATE outbox_events
             SET available_at = now()
@@ -895,7 +958,7 @@ describe('Key rotation and Git sync (integration)', () => {
         .expect(200);
       expect(retired.body.status).toBe('DISABLED');
     } finally {
-      fakeGitHub.failPutPaths.delete(tenantPath);
+      fakeGitHub.failCommitPaths.delete(tenantPath);
     }
   });
 

@@ -18,6 +18,7 @@ function providerWith(overrides: Partial<GitSyncProvider>): GitSyncProvider {
     readFile: async () => ({ exists: false, content: null, sha: null, hash: null }),
     writeFile: async () => ({ sha: 'commit-1' }),
     deleteFile: async () => undefined,
+    commitFiles: async () => ({ sha: 'commit-1' }),
     ...overrides,
   };
 }

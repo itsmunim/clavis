@@ -2,8 +2,10 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { GitSyncError } from '../git-sync.error.js';
 import type {
   GitHubContentResponse,
+  GitCommitFilesResult,
   GitConnectionTestResult,
   GitDestinationRuntimeConfig,
+  GitFileChange,
   GitRemoteFile,
   GitSyncProvider,
   GitWriteResult,
@@ -182,6 +184,85 @@ export class GitHubProvider implements GitSyncProvider {
       await this.ensurePullRequest(config);
     }
     return { sha: data?.content?.sha ?? null };
+  }
+
+  async commitFiles(
+    config: GitDestinationRuntimeConfig,
+    changes: GitFileChange[],
+    commitMessage: string,
+  ): Promise<GitCommitFilesResult> {
+    if (changes.length === 0) {
+      return { sha: null };
+    }
+    let branch = config.branch;
+    if (config.syncMode !== 'DIRECT_COMMIT') {
+      await this.ensureSyncBranch(config);
+      branch = this.syncBranch(config);
+    }
+
+    const refData = (await this.request(
+      config,
+      'GET',
+      `/git/ref/heads/${encodePathSegments(branch)}`,
+    )) as { object?: { sha?: string } } | null;
+    const commitSha = refData?.object?.sha;
+    if (!commitSha) {
+      throw new GitSyncError('NOT_FOUND', `Git branch was not found: ${branch}`);
+    }
+
+    const commitData = (await this.request(
+      config,
+      'GET',
+      `/git/commits/${commitSha}`,
+    )) as { tree?: { sha?: string } } | null;
+    const baseTreeSha = commitData?.tree?.sha;
+    if (!baseTreeSha) {
+      throw new GitSyncError('REMOTE_ERROR', 'Could not read base tree for batch commit');
+    }
+
+    const tree = changes.map((change) => ({
+      path: change.path,
+      mode: '100644',
+      type: 'blob',
+      ...(change.content !== null
+        ? { content: change.content }
+        : { sha: null }),
+    }));
+
+    const treeData = (await this.request(config, 'POST', '/git/trees', {
+      base_tree: baseTreeSha,
+      tree,
+    })) as { sha?: string } | null;
+    if (!treeData?.sha) {
+      throw new GitSyncError('REMOTE_ERROR', 'Could not create tree for batch commit');
+    }
+
+    let commitResult: { sha?: string } | null;
+    try {
+      commitResult = (await this.request(config, 'POST', '/git/commits', {
+        message: commitMessage,
+        tree: treeData.sha,
+        parents: [commitSha],
+      })) as { sha?: string } | null;
+    } catch (error) {
+      throw this.mapConflict(error);
+    }
+    if (!commitResult?.sha) {
+      throw new GitSyncError('REMOTE_ERROR', 'Could not create batch commit');
+    }
+
+    try {
+      await this.request(config, 'PATCH', `/git/refs/heads/${encodePathSegments(branch)}`, {
+        sha: commitResult.sha,
+      });
+    } catch (error) {
+      throw this.mapConflict(error);
+    }
+
+    if (config.syncMode !== 'DIRECT_COMMIT') {
+      await this.ensurePullRequest(config);
+    }
+    return { sha: commitResult.sha };
   }
 
   private mapConflict(error: unknown): unknown {

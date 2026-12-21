@@ -74,6 +74,7 @@ export const envSchema = z
     OUTBOX_POLL_INTERVAL_MS: intFromEnv(1000, 50, 600000),
     OUTBOX_BATCH_SIZE: intFromEnv(50, 1, 1000),
     OUTBOX_MAX_ATTEMPTS: intFromEnv(10, 1, 100),
+    GIT_SYNC_BATCH_WINDOW_SECONDS: intFromEnv(30, 30, 3600),
     WORKER_CONCURRENCY: intFromEnv(10, 1, 100),
     ROTATION_BATCH_SIZE: intFromEnv(100, 1, 1000),
     ROTATION_MAX_ATTEMPTS: intFromEnv(10, 1, 100),

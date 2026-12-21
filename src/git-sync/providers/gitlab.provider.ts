@@ -1,8 +1,10 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { GitSyncError } from '../git-sync.error.js';
 import type {
+  GitCommitFilesResult,
   GitConnectionTestResult,
   GitDestinationRuntimeConfig,
+  GitFileChange,
   GitLabFileResponse,
   GitRemoteFile,
   GitSyncProvider,
@@ -188,6 +190,55 @@ export class GitLabProvider implements GitSyncProvider {
             ...(existing.exists && existing.sha ? { last_commit_id: existing.sha } : {}),
           },
         ],
+      })) as { id?: string } | null;
+    } catch (error) {
+      throw this.mapConflict(error);
+    }
+    if (config.syncMode !== 'DIRECT_COMMIT') {
+      await this.ensureMergeRequest(config);
+    }
+    return { sha: data?.id ?? null };
+  }
+
+  async commitFiles(
+    config: GitDestinationRuntimeConfig,
+    changes: GitFileChange[],
+    commitMessage: string,
+  ): Promise<GitCommitFilesResult> {
+    if (changes.length === 0) {
+      return { sha: null };
+    }
+    let branch = config.branch;
+    if (config.syncMode !== 'DIRECT_COMMIT') {
+      await this.ensureSyncBranch(config);
+      branch = this.syncBranch(config);
+    }
+
+    const actions = [];
+    for (const change of changes) {
+      if (change.content !== null) {
+        const existing = await this.readFile(config, change.path);
+        actions.push({
+          action: existing.exists ? 'update' : 'create',
+          file_path: change.path,
+          content: change.content,
+          encoding: 'text',
+          ...(existing.exists && existing.sha ? { last_commit_id: existing.sha } : {}),
+        });
+      } else {
+        actions.push({
+          action: 'delete',
+          file_path: change.path,
+        });
+      }
+    }
+
+    let data: { id?: string } | null;
+    try {
+      data = (await this.request(config, 'POST', '/repository/commits', {
+        branch,
+        commit_message: commitMessage,
+        actions,
       })) as { id?: string } | null;
     } catch (error) {
       throw this.mapConflict(error);

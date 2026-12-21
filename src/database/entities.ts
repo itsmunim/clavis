@@ -2,6 +2,7 @@ import { ApiClientEntity } from '../api-clients/entities/api-client.entity.js';
 import { AuditEventEntity } from '../audit/entities/audit-event.entity.js';
 import { IdempotencyRecordEntity } from '../idempotency/entities/idempotency-record.entity.js';
 import { GitDestinationEntity } from '../git-destinations/entities/git-destination.entity.js';
+import { GitDestinationBatchEntity } from '../git-sync/entities/git-destination-batch.entity.js';
 import { KeyRotationJobItemEntity } from '../key-management/entities/key-rotation-job-item.entity.js';
 import { KeyRotationJobEntity } from '../key-management/entities/key-rotation-job.entity.js';
 import { TenantKeyVersionEntity } from '../key-management/entities/tenant-key-version.entity.js';
@@ -22,4 +23,5 @@ export const databaseEntities = [
   KeyRotationJobEntity,
   KeyRotationJobItemEntity,
   GitDestinationEntity,
+  GitDestinationBatchEntity,
 ];

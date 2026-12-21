@@ -90,6 +90,10 @@ export class AppConfigService {
     return this.get('OUTBOX_MAX_ATTEMPTS');
   }
 
+  get gitSyncBatchWindowSeconds(): number {
+    return this.get('GIT_SYNC_BATCH_WINDOW_SECONDS');
+  }
+
   get workerConcurrency(): number {
     return this.get('WORKER_CONCURRENCY');
   }
