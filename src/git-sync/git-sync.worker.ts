@@ -3,6 +3,8 @@ import type {
   GitBatchEventRow,
   GitBatchFileChange,
   GitBatchOutcome,
+  GitBatchPathUpdate,
+  GitBatchRenderResult,
   GitDestinationBatchRow,
   GitDestinationStatus,
   GitFileChange,
@@ -11,7 +13,7 @@ import type {
 } from '../types/index.js';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { AppConfigService } from '../common/config/app-config.service.js';
 import { GitDestinationRepository } from '../git-destinations/git-destination.repository.js';
 import { GitDestinationsService } from '../git-destinations/git-destinations.service.js';
@@ -44,6 +46,13 @@ function updateReturningRows<T>(result: unknown): T[] {
   return value as T[];
 }
 
+class StaleBatchError extends Error {
+  constructor() {
+    super('Git destination batch claim is no longer owned by this worker');
+    this.name = 'StaleBatchError';
+  }
+}
+
 @Injectable()
 export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
   private readonly workerId = `${hostname()}-${randomUUID()}`;
@@ -60,6 +69,10 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     private readonly metrics: MetricsService,
     private readonly templates: TemplatesRepository,
   ) {}
+
+  private get batchLeaseSeconds(): number {
+    return Math.max(120, this.config.gitSyncBatchWindowSeconds * 2);
+  }
 
   onModuleInit(): void {
     if (
@@ -136,7 +149,6 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async claimBatches(): Promise<GitDestinationBatchRow[]> {
-    const leaseSeconds = Math.max(120, this.config.gitSyncBatchWindowSeconds * 2);
     const claimed = await this.dataSource.query(
       `WITH next_batches AS (
          SELECT b.destination_id
@@ -151,91 +163,212 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
           SET status = 'FLUSHING',
               locked_by = $2,
               locked_until = now() + make_interval(secs => $3::int),
-              created_at = now()
+              claim_token = gen_random_uuid()
         FROM next_batches
        WHERE b.destination_id = next_batches.destination_id
-       RETURNING b.destination_id, b.flush_at, b.status, b.locked_by, b.locked_until`,
-      [this.config.outboxBatchSize, this.workerId, leaseSeconds],
+       RETURNING b.destination_id, b.flush_at, b.status, b.locked_by, b.locked_until, b.claim_token`,
+      [this.config.outboxBatchSize, this.workerId, this.batchLeaseSeconds],
     );
     return updateReturningRows<GitDestinationBatchRow>(claimed);
   }
 
   private async processBatch(batch: GitDestinationBatchRow): Promise<GitBatchOutcome> {
-    const outcome: GitBatchOutcome = { processed: 0, completed: 0, failed: 0, commits: 0 };
+    const emptyOutcome = (): GitBatchOutcome => ({
+      processed: 0,
+      completed: 0,
+      failed: 0,
+      commits: 0,
+    });
+    let outcome = emptyOutcome();
     try {
-      const destination = await this.destinations.findById(batch.destination_id);
-      if (!destination || !['ACTIVE', 'ERROR'].includes(destination.status)) {
-        await this.completeBatchEvents(batch.destination_id);
-        await this.deleteBatch(batch.destination_id);
+      const initialDestination = await this.destinations.findById(batch.destination_id);
+      if (!initialDestination || !['ACTIVE', 'ERROR'].includes(initialDestination.status)) {
+        await this.dataSource.transaction(async (manager) => {
+          await this.assertAndRenewBatchClaim(manager, batch);
+          await this.completePendingEventsForDestination(manager, batch.destination_id);
+          await this.deleteBatchOwned(manager, batch);
+        });
         return outcome;
       }
 
-      const events = await this.gatherBatchEvents(batch.destination_id);
-      if (events.length === 0) {
-        await this.deleteBatch(batch.destination_id);
-        return outcome;
-      }
+      outcome = await this.withDestinationLock(initialDestination, async (manager) => {
+        await this.assertAndRenewBatchClaim(manager, batch);
 
-      const leaseUntil = batch.locked_until ?? new Date(Date.now() + 120_000);
-      await this.markEventsProcessing(events, leaseUntil);
+        const destination = await this.destinations.findById(batch.destination_id, manager);
+        if (!destination || !['ACTIVE', 'ERROR'].includes(destination.status)) {
+          await this.completePendingEventsForDestination(manager, batch.destination_id);
+          await this.deleteBatchOwned(manager, batch);
+          return emptyOutcome();
+        }
 
-      const { ready, superseded } = await this.supersedeEvents(events);
-      outcome.processed = ready.length + superseded.length;
-      outcome.completed = superseded.length;
-      if (superseded.length > 0) {
-        await this.completeEvents(superseded.map((event) => event.id));
-      }
+        const events = await this.gatherBatchEvents(manager, batch.destination_id);
+        if (events.length === 0) {
+          await this.deleteBatchOwned(manager, batch);
+          return emptyOutcome();
+        }
 
-      if (ready.length === 0) {
-        await this.deleteBatch(batch.destination_id);
-        return outcome;
-      }
+        await this.markEventsProcessing(manager, events);
+        const { ready, superseded } = await this.supersedeEvents(manager, events);
+        if (superseded.length > 0) {
+          await this.completeEvents(
+            manager,
+            superseded.map((event) => event.id),
+          );
+        }
 
-      const { changes, skipped } = await this.renderBatchChanges(ready);
-      outcome.processed = changes.length + skipped.length + superseded.length;
-      outcome.completed += skipped.length;
-      if (skipped.length > 0) {
-        await this.resetEventsToPending(skipped.map((event) => event.id));
-      }
+        if (ready.length === 0) {
+          await this.deleteBatchOwned(manager, batch);
+          return {
+            processed: superseded.length,
+            completed: superseded.length,
+            failed: 0,
+            commits: 0,
+          };
+        }
 
-      if (changes.length === 0) {
-        await this.completeEvents(ready.map((event) => event.id));
-        await this.deleteBatch(batch.destination_id);
-        return outcome;
-      }
+        const rendered = await this.renderBatchChanges(manager, ready, destination);
+        if (rendered.skipped.length > 0) {
+          await this.resetEventsToPending(
+            manager,
+            rendered.skipped.map((event) => event.id),
+          );
+        }
 
-      const commitSha = await this.commitBatchChanges(destination, changes);
-      outcome.commits = commitSha ? 1 : 0;
-      outcome.completed += changes.length;
+        const processedIds = rendered.processed.map((event) => event.id);
+        const completedCount = superseded.length + processedIds.length;
+        const processedCount = completedCount + rendered.skipped.length;
 
-      await this.completeEvents(changes.map((change) => change.event.id));
-      await this.destinations.update(destination.id, {
-        status: destination.status === 'ERROR' ? 'ACTIVE' : destination.status,
-        lastErrorCode: null,
-        ...(commitSha ? { lastCommitSha: commitSha } : {}),
-        lastSyncedAt: new Date(),
-        updatedAt: new Date(),
+        if (rendered.changes.length === 0) {
+          await this.completeEvents(manager, processedIds);
+          await this.deleteBatchOwned(manager, batch);
+          return {
+            processed: processedCount,
+            completed: completedCount,
+            failed: 0,
+            commits: 0,
+          };
+        }
+
+        const commitSha = await this.commitBatchChanges(destination, rendered.changes);
+        await this.updatePublishedPaths(manager, rendered.pathUpdates);
+        await this.completeEvents(manager, processedIds);
+        await this.destinations.update(
+          destination.id,
+          {
+            status: destination.status === 'ERROR' ? 'ACTIVE' : destination.status,
+            lastErrorCode: null,
+            ...(commitSha ? { lastCommitSha: commitSha } : {}),
+            lastSyncedAt: new Date(),
+            updatedAt: new Date(),
+          },
+          manager,
+        );
+        await this.deleteBatchOwned(manager, batch);
+        return {
+          processed: processedCount,
+          completed: completedCount,
+          failed: 0,
+          commits: commitSha ? 1 : 0,
+        };
       });
-      await this.deleteBatch(batch.destination_id);
-      this.metrics.gitSyncEventsTotal.inc({ outcome: 'completed' });
+
+      if (outcome.completed > 0) {
+        this.metrics.gitSyncEventsTotal.inc({ outcome: 'completed' });
+      }
       return outcome;
     } catch (error) {
+      if (error instanceof StaleBatchError) {
+        return emptyOutcome();
+      }
       const code = this.errorCode(error);
       const retryable = !(error instanceof GitSyncError) || error.retryable;
       this.metrics.gitSyncDestinationFailuresTotal.inc({ code });
-      await this.destinations.update(batch.destination_id, {
-        status: 'ERROR' as GitDestinationStatus,
-        lastErrorCode: code,
-        updatedAt: new Date(),
-      });
-      await this.handleBatchFailure(batch, code, retryable);
-      outcome.failed = outcome.processed;
+      const owned = await this.releaseBatchAfterFailure(batch, retryable);
+      if (owned) {
+        await this.destinations.update(batch.destination_id, {
+          status: 'ERROR' as GitDestinationStatus,
+          lastErrorCode: code,
+          updatedAt: new Date(),
+        });
+      }
+      outcome.failed = outcome.processed > 0 ? outcome.processed : 1;
       return outcome;
     }
   }
 
-  private async gatherBatchEvents(destinationId: string): Promise<GitBatchEventRow[]> {
-    const rows = await this.dataSource.query(
+  private async assertAndRenewBatchClaim(
+    manager: EntityManager,
+    batch: GitDestinationBatchRow,
+  ): Promise<void> {
+    if (!batch.claim_token) {
+      throw new StaleBatchError();
+    }
+    const rows = await manager.query(
+      `UPDATE git_destination_batches
+          SET locked_until = now() + make_interval(secs => $3::int)
+        WHERE destination_id = $1
+          AND status = 'FLUSHING'
+          AND claim_token = $2
+          AND locked_until > now()
+        RETURNING destination_id`,
+      [batch.destination_id, batch.claim_token, this.batchLeaseSeconds],
+    );
+    if (updateReturningRows<{ destination_id: string }>(rows).length === 0) {
+      throw new StaleBatchError();
+    }
+  }
+
+  private async deleteBatchOwned(
+    manager: EntityManager,
+    batch: GitDestinationBatchRow,
+  ): Promise<void> {
+    const rows = await manager.query(
+      `DELETE FROM git_destination_batches
+        WHERE destination_id = $1
+          AND status = 'FLUSHING'
+          AND claim_token = $2
+        RETURNING destination_id`,
+      [batch.destination_id, batch.claim_token],
+    );
+    if (updateReturningRows<{ destination_id: string }>(rows).length === 0) {
+      throw new StaleBatchError();
+    }
+  }
+
+  private async releaseBatchAfterFailure(
+    batch: GitDestinationBatchRow,
+    retryable: boolean,
+  ): Promise<boolean> {
+    const rows = retryable
+      ? await this.dataSource.query(
+          `UPDATE git_destination_batches
+              SET status = 'PENDING',
+                  flush_at = now() + make_interval(secs => 30),
+                  locked_by = NULL,
+                  locked_until = NULL,
+                  claim_token = NULL
+            WHERE destination_id = $1
+              AND status = 'FLUSHING'
+              AND claim_token = $2
+            RETURNING destination_id`,
+          [batch.destination_id, batch.claim_token],
+        )
+      : await this.dataSource.query(
+          `DELETE FROM git_destination_batches
+            WHERE destination_id = $1
+              AND status = 'FLUSHING'
+              AND claim_token = $2
+            RETURNING destination_id`,
+          [batch.destination_id, batch.claim_token],
+        );
+    return updateReturningRows<{ destination_id: string }>(rows).length > 0;
+  }
+
+  private async gatherBatchEvents(
+    manager: EntityManager,
+    destinationId: string,
+  ): Promise<GitBatchEventRow[]> {
+    const rows = await manager.query(
       `SELECT e.id, e.aggregate_type, e.aggregate_id, e.tenant_id,
               e.event_type, e.payload, e.depends_on_event_id,
               e.attempts, e.created_at
@@ -250,18 +383,18 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async markEventsProcessing(
+    manager: EntityManager,
     events: GitBatchEventRow[],
-    leaseUntil: Date,
   ): Promise<void> {
     const ids = events.map((event) => event.id);
-    await this.dataSource.query(
+    await manager.query(
       `UPDATE outbox_events
           SET status = 'PROCESSING',
               attempts = attempts + 1,
               locked_by = $2,
-              locked_until = $3
+              locked_until = now() + make_interval(secs => $3::int)
         WHERE id = ANY($1)`,
-      [ids, this.workerId, leaseUntil],
+      [ids, this.workerId, this.batchLeaseSeconds],
     );
   }
 
@@ -272,6 +405,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
    * (dependency satisfied) and events that are superseded.
    */
   private async supersedeEvents(
+    manager: EntityManager,
     events: GitBatchEventRow[],
   ): Promise<{ ready: GitBatchEventRow[]; superseded: GitBatchEventRow[] }> {
     const byAggregate = new Map<string, GitBatchEventRow[]>();
@@ -297,7 +431,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
         const withDependency = older.find((event) => event.depends_on_event_id);
         if (withDependency?.depends_on_event_id) {
           newest.depends_on_event_id = withDependency.depends_on_event_id;
-          await this.dataSource.query(
+          await manager.query(
             `UPDATE outbox_events SET depends_on_event_id = $2 WHERE id = $1`,
             [newest.id, newest.depends_on_event_id],
           );
@@ -311,60 +445,62 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Render each ready event into a file change. Returns changes ready for the
-   * commit and events that must be reset to PENDING (dependency not yet met).
+   * Render each ready event into file changes. Tenant events are processed
+   * first so group dependencies are satisfied. Returns processed events,
+   * dependency-blocked events to reset to PENDING, and published path updates.
    */
   private async renderBatchChanges(
+    manager: EntityManager,
     events: GitBatchEventRow[],
-  ): Promise<{ changes: GitBatchFileChange[]; skipped: GitBatchEventRow[] }> {
+    destination: GitDestinationEntity,
+  ): Promise<GitBatchRenderResult> {
     const changes: GitBatchFileChange[] = [];
+    const processed: GitBatchEventRow[] = [];
     const skipped: GitBatchEventRow[] = [];
-    const completedIds = new Set<string>();
+    const pathUpdates: GitBatchPathUpdate[] = [];
+    const processedIds = new Set<string>();
 
-    // Process tenant events first so group dependencies are satisfied.
     const tenantEvents = events.filter((event) => event.aggregate_type === 'tenant');
     const groupEvents = events.filter((event) => event.aggregate_type === 'secret_group');
 
     for (const event of tenantEvents) {
-      const change = await this.renderTenantChange(event);
-      if (change) {
-        changes.push(change);
-        completedIds.add(event.id);
+      const rendered = await this.renderTenantEvent(manager, event, destination);
+      changes.push(...rendered.changes);
+      if (rendered.pathUpdate) {
+        pathUpdates.push(rendered.pathUpdate);
       }
+      processed.push(event);
+      processedIds.add(event.id);
     }
 
     for (const event of groupEvents) {
-      if (
-        event.depends_on_event_id &&
-        !completedIds.has(event.depends_on_event_id)
-      ) {
-        const depStatus = await this.getEventStatus(event.depends_on_event_id);
+      if (event.depends_on_event_id && !processedIds.has(event.depends_on_event_id)) {
+        const depStatus = await this.getEventStatus(manager, event.depends_on_event_id);
         if (depStatus !== 'COMPLETED') {
           skipped.push(event);
           continue;
         }
       }
-      const change = await this.renderGroupChange(event);
-      if (change) {
-        changes.push(change);
-        completedIds.add(event.id);
+      const rendered = await this.renderGroupEvent(manager, event, destination);
+      changes.push(...rendered.changes);
+      if (rendered.pathUpdate) {
+        pathUpdates.push(rendered.pathUpdate);
       }
+      processed.push(event);
+      processedIds.add(event.id);
     }
 
-    return { changes, skipped };
+    return { changes, processed, skipped, pathUpdates };
   }
 
-  private async renderTenantChange(
+  private async renderTenantEvent(
+    manager: EntityManager,
     event: GitBatchEventRow,
-  ): Promise<GitBatchFileChange | null> {
-    const state = await this.loadTenantProjectionState(event.aggregate_id);
-    if (!state) {
-      return null;
-    }
-    const destinations = await this.destinations.findActiveForTenant(event.tenant_id);
-    const destination = destinations[0];
-    if (!destination) {
-      return null;
+    destination: GitDestinationEntity,
+  ): Promise<{ changes: GitBatchFileChange[]; pathUpdate: GitBatchPathUpdate | null }> {
+    const state = await this.loadTenantProjectionState(event.aggregate_id, manager);
+    if (!state || !(await this.tenantLinkedToDestination(manager, state.tenant.id, destination.id))) {
+      return { changes: [], pathUpdate: null };
     }
     const path = buildTenantProjectionPath({
       basePath: normalizeBasePath(destination.basePath),
@@ -380,30 +516,35 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     const template =
       state.tenant.skipTemplating || !state.tenant.outputTemplateName
         ? null
-        : await this.templates.getTemplate(state.tenant.outputTemplateName);
+        : await this.templates.getTemplate(state.tenant.outputTemplateName, manager);
     const content = renderGitDocument({
       document: toTenantConfigDocument(state.tenant, state.keyVersions),
       outputTemplateContent: template?.content ?? null,
       outputTemplateFormat: template?.format ?? null,
       fileExtension: state.tenant.syncFileExtension,
     });
-    return { event, path, content };
+    const changes: GitBatchFileChange[] = [{ event, path, content }];
+    if (state.tenant.lastPublishedPath && state.tenant.lastPublishedPath !== path) {
+      changes.push({ event, path: state.tenant.lastPublishedPath, content: null });
+    }
+    return {
+      changes,
+      pathUpdate: { aggregateType: 'tenant', aggregateId: state.tenant.id, path },
+    };
   }
 
-  private async renderGroupChange(
+  private async renderGroupEvent(
+    manager: EntityManager,
     event: GitBatchEventRow,
-  ): Promise<GitBatchFileChange | null> {
+    destination: GitDestinationEntity,
+  ): Promise<{ changes: GitBatchFileChange[]; pathUpdate: GitBatchPathUpdate | null }> {
     const state = await this.loadSecretGroupProjectionState(
       event.tenant_id,
       event.aggregate_id,
+      manager,
     );
-    if (!state) {
-      return null;
-    }
-    const destinations = await this.destinations.findActiveForTenant(event.tenant_id);
-    const destination = destinations[0];
-    if (!destination) {
-      return null;
+    if (!state || !(await this.tenantLinkedToDestination(manager, state.tenant.id, destination.id))) {
+      return { changes: [], pathUpdate: null };
     }
     const basePath = normalizeBasePath(destination.basePath);
     const path = buildProjectionPath({
@@ -425,41 +566,82 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
+    let content: string | null;
     if (state.group.status === 'ACTIVE') {
       const template =
         state.group.skipTemplating || !state.group.outputTemplateName
           ? null
-          : await this.templates.getTemplate(state.group.outputTemplateName);
-      const content = renderGitDocument({
+          : await this.templates.getTemplate(state.group.outputTemplateName, manager);
+      content = renderGitDocument({
         document: toSecretGroupConfigDocument(state.group),
         outputTemplateContent: template?.content ?? null,
         outputTemplateFormat: template?.format ?? null,
         fileExtension: state.group.syncFileExtension,
       });
-      return { event, path, content };
+    } else if (destination.deletionPolicy === 'DELETE') {
+      content = null;
+    } else {
+      const template =
+        state.group.skipTemplating || !state.group.outputTemplateName
+          ? null
+          : await this.templates.getTemplate(state.group.outputTemplateName, manager);
+      content = renderGitDocument({
+        document: buildTombstoneDocument({
+          tenantId: state.group.tenantId,
+          secretGroupId: state.group.id,
+          name: state.group.name,
+          revision: state.group.revision,
+          deletedAt: state.group.updatedAt,
+        }),
+        outputTemplateContent: template?.content ?? null,
+        outputTemplateFormat: template?.format ?? null,
+        fileExtension: state.group.syncFileExtension,
+      });
     }
 
-    if (destination.deletionPolicy === 'DELETE') {
-      return { event, path, content: null };
+    const changes: GitBatchFileChange[] = [{ event, path, content }];
+    if (state.group.lastPublishedPath && state.group.lastPublishedPath !== path) {
+      let cleanupContent: string | null = null;
+      if (destination.deletionPolicy !== 'DELETE') {
+        const oldExtension = state.group.lastPublishedPath.endsWith('.json') ? 'json' : 'yaml';
+        cleanupContent = renderGitDocument({
+          document: buildTombstoneDocument({
+            tenantId: state.group.tenantId,
+            secretGroupId: state.group.id,
+            name: state.group.name,
+            revision: state.group.revision,
+            deletedAt: state.group.updatedAt,
+          }),
+          outputTemplateContent: null,
+          outputTemplateFormat: null,
+          fileExtension: oldExtension,
+        });
+      }
+      changes.push({ event, path: state.group.lastPublishedPath, content: cleanupContent });
     }
 
-    const template =
-      state.group.skipTemplating || !state.group.outputTemplateName
-        ? null
-        : await this.templates.getTemplate(state.group.outputTemplateName);
-    const content = renderGitDocument({
-      document: buildTombstoneDocument({
-        tenantId: state.group.tenantId,
-        secretGroupId: state.group.id,
-        name: state.group.name,
-        revision: state.group.revision,
-        deletedAt: state.group.updatedAt,
-      }),
-      outputTemplateContent: template?.content ?? null,
-      outputTemplateFormat: template?.format ?? null,
-      fileExtension: state.group.syncFileExtension,
-    });
-    return { event, path, content };
+    return {
+      changes,
+      pathUpdate: { aggregateType: 'secret_group', aggregateId: state.group.id, path },
+    };
+  }
+
+  private async tenantLinkedToDestination(
+    manager: EntityManager,
+    tenantId: string,
+    destinationId: string,
+  ): Promise<boolean> {
+    const rows = (await manager.query(
+      `SELECT 1
+         FROM tenants t
+         JOIN git_destinations d ON d.id = t.git_destination_id
+        WHERE t.id = $1
+          AND t.git_destination_id = $2
+          AND d.status IN ('ACTIVE', 'ERROR')
+        LIMIT 1`,
+      [tenantId, destinationId],
+    )) as unknown[];
+    return rows.length > 0;
   }
 
   private async commitBatchChanges(
@@ -476,51 +658,34 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       changes.length === 1
         ? `chore(clavis): sync ${changes[0]!.path}`
         : `chore(clavis): batch sync ${changes.length} documents`;
-    const result = await this.withDestinationLock(destination, () =>
-      commitChangesWithRetry({ provider, config, changes: fileChanges, commitMessage }),
-    );
-    return result;
+    return commitChangesWithRetry({ provider, config, changes: fileChanges, commitMessage });
   }
 
-  private async handleBatchFailure(
-    batch: GitDestinationBatchRow,
-    code: string,
-    retryable: boolean,
+  private async updatePublishedPaths(
+    manager: EntityManager,
+    updates: GitBatchPathUpdate[],
   ): Promise<void> {
-    // Reset events to PENDING with backoff
-    await this.dataSource.query(
-      `UPDATE outbox_events
-          SET status = 'PENDING',
-              available_at = now() + make_interval(secs => $2::int),
-              last_error_code = $3,
-              locked_by = NULL,
-              locked_until = NULL
-        WHERE id IN (
-          SELECT e.id FROM outbox_events e
-          JOIN tenants t ON t.id = e.tenant_id
-          WHERE t.git_destination_id = $1 AND e.status = 'PROCESSING'
-        )`,
-      [batch.destination_id, 30, code],
-    );
-
-    // Reset batch to PENDING with backoff (or dead if not retryable)
-    if (retryable) {
-      await this.dataSource.query(
-        `UPDATE git_destination_batches
-            SET status = 'PENDING',
-                flush_at = now() + make_interval(secs => $2::int),
-                locked_by = NULL,
-                locked_until = NULL
-          WHERE destination_id = $1`,
-        [batch.destination_id, 30],
+    const unique = new Map<string, GitBatchPathUpdate>();
+    for (const update of updates) {
+      unique.set(`${update.aggregateType}:${update.aggregateId}`, update);
+    }
+    for (const update of unique.values()) {
+      const table = update.aggregateType === 'tenant' ? 'tenants' : 'secret_groups';
+      await manager.query(
+        `UPDATE ${table}
+            SET last_published_path = $2
+          WHERE id = $1
+            AND last_published_path IS DISTINCT FROM $2`,
+        [update.aggregateId, update.path],
       );
-    } else {
-      await this.deleteBatch(batch.destination_id);
     }
   }
 
-  private async completeBatchEvents(destinationId: string): Promise<void> {
-    await this.dataSource.query(
+  private async completePendingEventsForDestination(
+    manager: EntityManager,
+    destinationId: string,
+  ): Promise<void> {
+    await manager.query(
       `UPDATE outbox_events
           SET status = 'COMPLETED',
               completed_at = now(),
@@ -530,15 +695,15 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
         WHERE id IN (
           SELECT e.id FROM outbox_events e
           JOIN tenants t ON t.id = e.tenant_id
-          WHERE t.git_destination_id = $1 AND e.status = 'PENDING'
+          WHERE t.git_destination_id = $1 AND e.status IN ('PENDING', 'PROCESSING')
         )`,
       [destinationId],
     );
   }
 
-  private async completeEvents(eventIds: string[]): Promise<void> {
+  private async completeEvents(manager: EntityManager, eventIds: string[]): Promise<void> {
     if (eventIds.length === 0) return;
-    await this.dataSource.query(
+    await manager.query(
       `UPDATE outbox_events
           SET status = 'COMPLETED',
               completed_at = now(),
@@ -550,9 +715,12 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private async resetEventsToPending(eventIds: string[]): Promise<void> {
+  private async resetEventsToPending(
+    manager: EntityManager,
+    eventIds: string[],
+  ): Promise<void> {
     if (eventIds.length === 0) return;
-    await this.dataSource.query(
+    await manager.query(
       `UPDATE outbox_events
           SET status = 'PENDING',
               locked_by = NULL,
@@ -562,49 +730,43 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private async deleteBatch(destinationId: string): Promise<void> {
-    await this.dataSource.query(
-      `DELETE FROM git_destination_batches WHERE destination_id = $1`,
-      [destinationId],
-    );
-  }
-
-  private async getEventStatus(eventId: string): Promise<string | null> {
-    const rows = (await this.dataSource.query(
-      `SELECT status FROM outbox_events WHERE id = $1`,
-      [eventId],
-    )) as Array<{ status: string }>;
+  private async getEventStatus(manager: EntityManager, eventId: string): Promise<string | null> {
+    const rows = (await manager.query(`SELECT status FROM outbox_events WHERE id = $1`, [
+      eventId,
+    ])) as Array<{ status: string }>;
     return rows[0]?.status ?? null;
   }
 
   private async loadTenantProjectionState(
     tenantId: string,
+    manager?: EntityManager,
   ): Promise<{
     tenant: TenantEntity;
     keyVersions: TenantKeyVersionEntity[];
   } | null> {
-    const tenant = await this.dataSource.getRepository(TenantEntity).findOne({
-      where: { id: tenantId },
-    });
+    const tenant = await (manager ?? this.dataSource.manager)
+      .getRepository(TenantEntity)
+      .findOne({ where: { id: tenantId } });
     if (!tenant) {
       return null;
     }
-    const keyVersions = await this.keyVersions.listByTenant(tenant.id);
+    const keyVersions = await this.keyVersions.listByTenant(tenant.id, manager);
     return { tenant, keyVersions };
   }
 
   private async loadSecretGroupProjectionState(
     tenantId: string,
     groupId: string,
+    manager?: EntityManager,
   ): Promise<{ tenant: GitSyncTenantRow; group: SecretGroupEntity } | null> {
-    const group = await this.dataSource.getRepository(SecretGroupEntity).findOne({
-      where: { id: groupId, tenantId },
-    });
+    const group = await (manager ?? this.dataSource.manager)
+      .getRepository(SecretGroupEntity)
+      .findOne({ where: { id: groupId, tenantId } });
     if (!group) {
       return null;
     }
 
-    const tenantRows = (await this.dataSource.query(
+    const tenantRows = (await (manager ?? this.dataSource.manager).query(
       `SELECT id, name, metadata, sync_location, file_name, status FROM tenants WHERE id = $1`,
       [tenantId],
     )) as Array<{
@@ -634,7 +796,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
 
   private async withDestinationLock<T>(
     destination: GitDestinationEntity,
-    work: () => Promise<T>,
+    work: (manager: EntityManager) => Promise<T>,
   ): Promise<T> {
     const target = [
       destination.provider,
@@ -645,7 +807,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     const lockKey = `clavis:git-destination:${target}`;
     return this.dataSource.transaction(async (manager) => {
       await manager.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [lockKey]);
-      return work();
+      return work(manager);
     });
   }
 

@@ -164,6 +164,7 @@ export interface GitDestinationBatchRow {
   status: string;
   locked_by: string | null;
   locked_until: Date | null;
+  claim_token: string | null;
 }
 
 export interface GitBatchEventRow {
@@ -189,4 +190,17 @@ export interface GitBatchOutcome {
   completed: number;
   failed: number;
   commits: number;
+}
+
+export interface GitBatchPathUpdate {
+  aggregateType: 'tenant' | 'secret_group';
+  aggregateId: string;
+  path: string;
+}
+
+export interface GitBatchRenderResult {
+  changes: GitBatchFileChange[];
+  processed: GitBatchEventRow[];
+  skipped: GitBatchEventRow[];
+  pathUpdates: GitBatchPathUpdate[];
 }

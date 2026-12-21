@@ -31,6 +31,9 @@ export class GitDestinationBatchEntity {
   @Column({ type: 'text', name: 'locked_by', nullable: true })
   lockedBy!: string | null;
 
+  @Column({ type: 'uuid', name: 'claim_token', nullable: true })
+  claimToken!: string | null;
+
   @Column({ type: 'timestamptz', name: 'locked_until', nullable: true })
   lockedUntil!: Date | null;
 

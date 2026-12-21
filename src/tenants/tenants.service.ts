@@ -108,6 +108,7 @@ export class TenantsService {
             outputTemplateName: outputTemplate,
             skipTemplating,
             metadata,
+            lastPublishedPath: null,
             createdAt: now,
             updatedAt: now,
           };

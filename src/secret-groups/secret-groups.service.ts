@@ -152,6 +152,7 @@ export class SecretGroupsService {
             outputTemplateName: outputTemplate,
             skipTemplating,
             gitDestinationId: null,
+            lastPublishedPath: null,
             metadata,
             tags,
             createdAt: now,

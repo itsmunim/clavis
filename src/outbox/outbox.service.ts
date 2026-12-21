@@ -107,7 +107,7 @@ export class OutboxService {
        SELECT $1, now() + make_interval(secs => $2::int)
         WHERE NOT EXISTS (
           SELECT 1 FROM git_destination_batches
-           WHERE destination_id = $1 AND status = 'PENDING'
+           WHERE destination_id = $1
         )
        ON CONFLICT (destination_id) DO NOTHING`,
       [destinationId, this.batchWindowSeconds],

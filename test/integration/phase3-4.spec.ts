@@ -1054,4 +1054,202 @@ describe('Key rotation and Git sync (integration)', () => {
     await drainGitWorker(gitWorker);
     expect(fakeGitHub.files.get(groupPath)?.content).toBe(tombstone);
   });
+
+  it('reconciles moved projection paths when fileName, extension, or metadata-derived paths change', async () => {
+    const fixture = await createTenantFixture('issue6-move', destinationId);
+    const gitWorker = app.get(GitSyncWorkerService);
+    await drainGitWorker(gitWorker);
+
+    const oldPath = `clusters/prod/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    expect(fakeGitHub.files.get(oldPath)?.content).toContain('kind: EncryptedSecretGroup');
+
+    await api()
+      .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('If-Match', '1')
+      .send({
+        metadata: { team: 'payments' },
+        syncLocation: 'moved/{{secretGroup.metadata.team}}/{{secretGroup.id}}',
+        fileName: 'renamed',
+        syncFileExtension: 'json',
+      })
+      .expect(200);
+    await drainGitWorker(gitWorker);
+
+    const movedPath =
+      `clusters/prod/tenants/${fixture.tenantId}/moved/payments/${fixture.groupId}/renamed.json`;
+    expect(fakeGitHub.files.get(movedPath)?.content).toContain('kind": "EncryptedSecretGroup"');
+    const oldAfterMove = fakeGitHub.files.get(oldPath)?.content ?? '';
+    expect(oldAfterMove).toContain('kind: EncryptedSecretGroupTombstone');
+    expect(oldAfterMove).not.toMatch(/kind: EncryptedSecretGroup\b/);
+
+    await api()
+      .delete(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(204);
+    await drainGitWorker(gitWorker);
+
+    const oldAfterDelete = fakeGitHub.files.get(oldPath)?.content ?? '';
+    expect(oldAfterDelete).not.toMatch(/kind: EncryptedSecretGroup\b/);
+    const movedAfterDelete = fakeGitHub.files.get(movedPath)?.content ?? '';
+    expect(movedAfterDelete).toContain('EncryptedSecretGroupTombstone');
+    expect(movedAfterDelete).not.toMatch(/"kind": "EncryptedSecretGroup"/);
+    await api()
+      .get(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(404);
+  });
+
+  it('deletes superseded projection paths when the deletion policy is DELETE', async () => {
+    const deleteDestination = await api()
+      .post('/api/v1/git-destinations')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        provider: 'GITHUB',
+        displayName: 'delete policy destination',
+        repositoryOwnerOrGroup: 'acme',
+        repositoryName: 'config',
+        apiBaseUrl: fakeGitHub.url,
+        branch: 'delete-policy',
+        basePath: 'delete-clusters',
+        deletionPolicy: 'DELETE',
+        accessToken: fakeGitHub.token,
+      })
+      .expect(201);
+    const fixture = await createTenantFixture('issue6-delete', deleteDestination.body.id);
+    const gitWorker = app.get(GitSyncWorkerService);
+    await drainGitWorker(gitWorker);
+
+    const oldPath =
+      `delete-clusters/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+    expect(fakeGitHub.files.get(oldPath)?.content).toContain('kind: EncryptedSecretGroup');
+
+    await api()
+      .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('If-Match', '1')
+      .send({ fileName: 'moved', syncLocation: 'moved/{{secretGroup.id}}' })
+      .expect(200);
+    await drainGitWorker(gitWorker);
+
+    const movedPath = `delete-clusters/tenants/${fixture.tenantId}/moved/${fixture.groupId}/moved.yaml`;
+    expect(fakeGitHub.files.get(movedPath)?.content).toContain('kind: EncryptedSecretGroup');
+    expect(fakeGitHub.files.has(oldPath)).toBe(false);
+
+    await api()
+      .delete(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(204);
+    await drainGitWorker(gitWorker);
+    expect(fakeGitHub.files.has(oldPath)).toBe(false);
+    expect(fakeGitHub.files.has(movedPath)).toBe(false);
+  });
+
+  it('fences a stale worker after its batch lease expires and another worker takes over a deletion', async () => {
+    const fixture = await createTenantFixture('issue7-delete', destinationId);
+    const gitWorker = app.get(GitSyncWorkerService);
+    const secondWorker = createSecondGitWorker();
+    await drainGitWorker(gitWorker);
+    const groupPath = `clusters/prod/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+
+    await api()
+      .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('If-Match', '1')
+      .send({ description: 'stale update' })
+      .expect(200);
+
+    const barrier = blockFirstTransaction(app.get(DataSource));
+    const firstRun = processOnceWithFlush(gitWorker);
+    try {
+      await barrier.entered;
+      await migrationDataSource.query(
+        `UPDATE git_destination_batches
+            SET locked_until = now() - interval '1 minute'
+          WHERE destination_id = $1`,
+        [fixture.destinationId],
+      );
+      await api()
+        .delete(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(204);
+
+      const secondResult = await processOnceWithFlush(secondWorker);
+      expect(secondResult.completed).toBeGreaterThanOrEqual(1);
+      expect(fakeGitHub.files.get(groupPath)?.content).toContain(
+        'kind: EncryptedSecretGroupTombstone',
+      );
+
+      barrier.release();
+      await firstRun;
+    } finally {
+      barrier.restore();
+    }
+
+    await drainGitWorker(gitWorker);
+    const finalContent = fakeGitHub.files.get(groupPath)?.content ?? '';
+    expect(finalContent).toContain('kind: EncryptedSecretGroupTombstone');
+    expect(finalContent).not.toMatch(/kind: EncryptedSecretGroup\b/);
+    const unfinished: Array<{ count: number }> = await migrationDataSource.query(
+      `SELECT count(*)::int AS count
+         FROM outbox_events
+        WHERE tenant_id = $1 AND status <> 'COMPLETED'`,
+      [fixture.tenantId],
+    );
+    expect(unfinished[0]?.count).toBe(0);
+  });
+
+  it('fences a stale worker after its batch lease expires and another worker takes over a newer update', async () => {
+    const fixture = await createTenantFixture('issue7-update', destinationId);
+    const gitWorker = app.get(GitSyncWorkerService);
+    const secondWorker = createSecondGitWorker();
+    await drainGitWorker(gitWorker);
+    const groupPath = `clusters/prod/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}.yaml`;
+
+    await api()
+      .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
+      .set('Authorization', `Bearer ${token}`)
+      .set('If-Match', '1')
+      .send({ description: 'stale update' })
+      .expect(200);
+
+    const barrier = blockFirstTransaction(app.get(DataSource));
+    const firstRun = processOnceWithFlush(gitWorker);
+    try {
+      await barrier.entered;
+      await migrationDataSource.query(
+        `UPDATE git_destination_batches
+            SET locked_until = now() - interval '1 minute'
+          WHERE destination_id = $1`,
+        [fixture.destinationId],
+      );
+      await api()
+        .patch(`/api/v1/tenants/${fixture.tenantId}/secret-groups/${fixture.groupId}/metadata`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('If-Match', '2')
+        .send({ description: 'newer update' })
+        .expect(200);
+
+      const secondResult = await processOnceWithFlush(secondWorker);
+      expect(secondResult.completed).toBeGreaterThanOrEqual(1);
+      expect(fakeGitHub.files.get(groupPath)?.content).toContain('newer update');
+
+      barrier.release();
+      await firstRun;
+    } finally {
+      barrier.restore();
+    }
+
+    await drainGitWorker(gitWorker);
+    const finalContent = fakeGitHub.files.get(groupPath)?.content ?? '';
+    expect(finalContent).toContain('newer update');
+    expect(finalContent).not.toContain('stale update');
+    const unfinished: Array<{ count: number }> = await migrationDataSource.query(
+      `SELECT count(*)::int AS count
+         FROM outbox_events
+        WHERE tenant_id = $1 AND status <> 'COMPLETED'`,
+      [fixture.tenantId],
+    );
+    expect(unfinished[0]?.count).toBe(0);
+  });
 });

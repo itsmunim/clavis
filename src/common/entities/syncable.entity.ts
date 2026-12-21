@@ -40,6 +40,9 @@ export abstract class SyncableEntity {
   @Column({ type: 'jsonb', default: {} })
   metadata!: Record<string, unknown>;
 
+  @Column({ type: 'text', name: 'last_published_path', nullable: true })
+  lastPublishedPath!: string | null;
+
   @Column({ type: 'timestamptz', name: 'created_at', default: () => 'now()' })
   createdAt!: Date;
 
