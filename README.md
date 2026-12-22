@@ -481,7 +481,7 @@ Common commands:
 | `pnpm test` | Run unit tests |
 | `pnpm test:integration` | Run integration tests |
 | `pnpm test:coverage` | Run tests and generate coverage |
-| `pnpm migration:run` | Apply database migrations (set `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` when upgrading tenant-owned legacy Git destinations so credentials are re-encrypted) |
+| `pnpm migration:run` | Apply database migrations |
 | `pnpm migration:revert` | Revert the latest migration |
 | `pnpm migration:generate` | Generate a migration from entity changes |
 | `pnpm load:smoke` | Run the read-only HTTP load smoke test |
@@ -507,7 +507,7 @@ Last recorded audit: **20 December 2026**.
 | Production dependency audit | No reported issues |
 | Full dependency audit | No reported issues |
 | Lint, typecheck, and build | Passed |
-| Test suite | 142 tests passed |
+| Test suite | 139 tests passed |
 | Line coverage | 73.0% |
 
 ---
