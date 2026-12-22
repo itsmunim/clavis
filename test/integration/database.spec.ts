@@ -41,6 +41,10 @@ describe('PostgreSQL migrations (integration)', () => {
         'outbox_events',
         'audit_events',
         'idempotency_records',
+        'templates',
+        'api_clients',
+        'git_destinations',
+        'git_destination_batches',
         'schema_migrations',
       ]),
     );
@@ -48,7 +52,7 @@ describe('PostgreSQL migrations (integration)', () => {
     const migrations: { name: string }[] = await dataSource.query(
       'SELECT name FROM schema_migrations',
     );
-    expect(migrations.map((row) => row.name)).toContain('InitialSchema1734500000000');
+    expect(migrations.map((row) => row.name)).toEqual(['InitialSchema1797942119707']);
   });
 
   it('creates the critical indexes and constraints', async () => {
