@@ -84,6 +84,26 @@ describe('renderHandlebarsTemplate', () => {
     });
   });
 
+  it('renders the yaml helper as an indented structured block', () => {
+    const template = 'kind: Secret\nnested: {{yaml nested 4}}\n';
+    const result = renderHandlebarsTemplate(
+      template,
+      { nested: { a: 1, b: 'two', child: { c: true } } },
+      'yaml',
+    );
+    expect(result).toEqual({
+      kind: 'Secret',
+      nested: { a: 1, b: 'two', child: { c: true } },
+    });
+    const rendered = validateTemplateContent(template, 'yaml');
+    expect(rendered).toBe(template);
+    const missing = 'kind: Secret\nnested: {{yaml (lookup data "missing") 4}}\n';
+    expect(renderHandlebarsTemplate(missing, { data: {} }, 'yaml')).toEqual({
+      kind: 'Secret',
+      nested: null,
+    });
+  });
+
   it('rejects missing context and non-object output', () => {
     expect(() =>
       renderHandlebarsTemplate('kind: Secret\nname: "{{missing}}"', {}, 'yaml'),

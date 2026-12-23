@@ -54,7 +54,7 @@ const encryptedTenantSchema = z.object({
         version: z.number().int().min(1),
         status: keyVersionStatusSchema,
         provider: z.string().min(1),
-        providerKeyId: z.string().nullable(),
+        providerKeyId: z.string().nullable().optional(),
         wrappingAlgorithm: z.string().min(1),
         wrappedKeyMaterial: z.string().min(1),
         createdAt: z.string().optional(),

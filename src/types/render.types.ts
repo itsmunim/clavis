@@ -6,7 +6,7 @@ export interface EncryptedTenantKeyVersion {
   version: number;
   status: KeyVersionStatus;
   provider: string;
-  providerKeyId: string | null;
+  providerKeyId?: string | null;
   wrappingAlgorithm: string;
   wrappedKeyMaterial: string;
   createdAt?: string;

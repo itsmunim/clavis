@@ -158,7 +158,7 @@ export class RenderService {
         }
         return {
           provider: keyVersion.provider,
-          providerKeyId: keyVersion.providerKeyId,
+          providerKeyId: keyVersion.providerKeyId ?? null,
           wrappedKeyMaterial,
           wrappingAlgorithm: keyVersion.wrappingAlgorithm,
           status: keyVersion.status,
