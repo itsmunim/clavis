@@ -11,52 +11,161 @@
 
 **Clavis** (Latin for “key”) is a lightweight, multi-tenant secret manager designed primarily for Kubernetes, but flexible enough to be used independently in any environment.
 
-It gives applications and teams one place to manage secrets, while supporting two ways to deliver them:
+It gives applications and teams one place to manage secrets and supports two delivery paths:
 
-- **Direct delivery:** store secrets in PostgreSQL and render them as Kubernetes Secrets when needed.
-- **GitOps delivery:** project encrypted secret documents into Git, then decrypt and render them at deployment time. The GitOps renderer does not need database access.
+- **Direct delivery:** store secrets in PostgreSQL and render them over the API.
+- **GitOps delivery:** project encrypted secret documents into Git, then decrypt and render them at deployment time. The GitOps flow can use Clavis in render-only mode, which is lightweight and does not need database access.
 
-Clavis is designed to be straightforward to operate: PostgreSQL is the source of truth, secret values are encrypted before storage, and the API and background workers can run together or scale independently.
+Clavis is straightforward to operate: PostgreSQL is the source of truth, secret values are encrypted before storage, and the API service and background workers can run together or scale independently.
 
-## Why Clavis?
+## Motivation: Centralised secret management, Git-driven delivery, and built-in key rotation
 
-Clavis focuses on a few practical capabilities:
+Managing secrets across multiple applications, environments, and Kubernetes clusters should not require maintaining encrypted copies in every repository, distributing decryption keys to every deployment pipeline, or coordinating manual re-encryption whenever a key changes.
 
-- **Group related values.** Store values such as a database username and password together as one secret group.
-- **Encrypt at rest.** Secret values are encrypted with AES-256-GCM before being stored in PostgreSQL.
-- **Support GitOps safely.** Git receives encrypted documents, not plaintext secrets or unwrapped encryption keys.
-- **Render Kubernetes Secrets.** Produce standard Kubernetes Secret manifests directly from the database or from committed encrypted Git documents.
-- **Separate access by tenant.** API clients receive explicit scopes and tenant permissions.
-- **Rotate encryption keys.** Rotate tenant keys and rewrap secret-group keys asynchronously.
-- **Scale independently.** Run the API and workers as separate processes, and add worker replicas as needed.
+Clavis takes a different approach: it separates where secrets are managed from where they are delivered.
 
-Clavis is not a general-purpose secrets platform with a large plugin ecosystem. It is an opinionated service for managing encrypted secret groups and delivering them to Kubernetes workloads.
+Teams manage secrets in a central, encrypted management plane. Encrypted projections can then be synchronised to one or more Git destinations. At each destination, a lightweight Clavis instance runs in render-only mode, decrypts the required secrets, and renders them in the format the environment expects.
 
-## How Clavis compares
+Applications can also connect securely to the central service to fetch encrypted secrets and render them at runtime with a render-only Clavis instance, although a GitOps delivery layer is recommended.
 
-Clavis is an encrypted central store with optional Git projection and Kubernetes Secret rendering. It is not a Kubernetes controller, a dynamic-secrets engine, or a drop-in replacement for the tools below. The comparison focuses on where secrets live, how they reach workloads, and what each approach optimizes for.
+### A hub-and-spoke architecture with GitOps delivery
 
-| Approach | Model | Delivery | GitOps fit | Tenancy and keys | Best fit / trade-off |
-|---|---|---|---|---|---|
-| **Clavis** | Central encrypted PostgreSQL store; optional encrypted documents projected to Git. | API renders Kubernetes Secret manifests, or a database-free renderer decrypts Git documents into manifests. | Encrypted Git projection works, but a CI job, Kubernetes Job, or operator must render and apply manifests; Argo CD and Flux do not decrypt Clavis documents natively. | Built-in tenants, scoped API clients, EdDSA tokens, and tenant KEK/DEK rotation with rewrap. | Teams that want a lightweight, multi-tenant secret API plus rendered Kubernetes Secrets. It has no dynamic credentials, PKI, in-cluster controller, or runtime injection. |
-| **Native Kubernetes Secrets** | Cluster-native objects stored in etcd, with optional encryption at rest depending on cluster configuration. | Workloads consume Secrets through environment variables or volumes. | Poor on its own: Secrets are commonly base64-encoded in manifests and need a separate sealing or encryption layer before Git. | Kubernetes RBAC and namespaces only; no built-in secret rotation or per-tenant key hierarchy. | Simple cluster-local configuration. It is not a cross-cluster source of truth and is easy to mishandle in Git. |
-| **Sealed Secrets** | A `SealedSecret` custom resource encrypted to the controller's sealing key; the controller creates a Kubernetes Secret in-cluster. | An in-cluster controller reconciles sealed resources into Kubernetes Secrets. | Good for cluster-local GitOps: sealed ciphertext can be committed and reconciled directly by the controller. | Access is tied to Kubernetes namespaces and object identity; sealing-key lifecycle is managed separately from the secrets. No central API, tenant model, or built-in secret rotation workflow. | Simple GitOps encryption when no external secret service is desired. Less suited to centralized multi-tenant management or server-side secret delivery. |
-| **External Secrets Operator (ESO)** | A Kubernetes operator that syncs secrets from external providers such as Vault or cloud secret managers. | A controller writes synced values into Kubernetes Secrets. | Neutral: Git normally holds provider references and configuration, while secret values remain in the provider. | Authentication, access control, and rotation depend on the provider. ESO is a bridge, not a secret store. | Teams already using an external secret provider that want Kubernetes-native synchronization. It adds another controller and a hard dependency on the provider. |
-| **HashiCorp Vault + Vault Secrets Operator** | Dedicated secrets platform with policies and dynamic-secret and PKI capabilities; the operator can sync Vault secrets to Kubernetes. | Applications use Vault directly, or the operator materializes values as Kubernetes Secrets. | Git holds configuration and references; dynamically generated values are not committed. | Rich policy and audit model; Vault must be operated, unsealed, and made highly available. | Organizations that need dynamic credentials, leases, PKI, or centralized policy enforcement. Much broader and heavier to operate than Clavis. |
-| **SOPS** | Client-side encryption of files and values in Git using KMS, PGP, or age keys. | CI/CD or a GitOps controller decrypts files into Kubernetes manifests or Secrets. | Strong file-based Git encryption. Flux can decrypt SOPS files directly; other deployment pipelines usually add a plugin or an explicit decrypt step. | Access is primarily key- and file-based through KMS, PGP, or age. No central multi-tenant API or secret-group store. | Small teams that want encrypted configuration files with minimal infrastructure. It lacks a central secret API, shared secret groups, and a rotation workflow. |
-| **Secrets Store CSI Driver** | A CSI driver that projects secrets from external providers into workload volumes. | Provider plugins mount secrets as files in pods, with optional synchronization to Kubernetes Secrets. | Not Git-oriented; Git holds mount and provider configuration rather than secret values. | Authentication, policy, and rotation are handled by the provider and cluster infrastructure. The CSI driver is not a standalone store. | Workloads that need file-based mounts from an existing provider without copying secrets into manifests. Less useful for centralized authoring and delivery. |
+Core Clavis acts as a central management hub connected to multiple delivery destinations (Git repositories).
 
-### When another tool may fit better
+The central Clavis instance owns the source of truth. Teams manage secrets through its API, organise them into tenants and secret groups, and control which destinations receive them.
 
-- **Already standardizing on Vault or a cloud secret manager:** use Vault directly or through the Vault Secrets Operator, or use ESO or the Secrets Store CSI Driver to bridge that provider into Kubernetes.
-- **Need dynamic database credentials, leases, or certificate issuance:** Vault is built for those workflows; Clavis manages static encrypted secret groups and key rotation.
-- **Want the simplest cluster-local GitOps encryption:** Sealed Secrets avoids running a separate secret service, at the cost of centralized multi-tenant management.
-- **Only need encrypted files in Git:** SOPS with Flux, a plugin, or a CI decrypt step may be enough and requires no secret service.
-- **Only need cluster-local secrets:** native Kubernetes Secrets with encryption at rest and tight RBAC may be sufficient.
+Encrypted projections are synchronised to Git repositories. Each destination can have its own repository, deployment pipeline, and render-only Clavis instance.
 
-Clavis is aimed at the middle ground: a small central service with tenant-scoped encryption, encrypted Git projection, and rendered Kubernetes Secrets, without the operational scope of Vault or provider-specific controllers.
+The destination instance does not need PostgreSQL or access to the central database. It only needs the encrypted projection and the cryptographic material required to decrypt it, which keeps the delivery side lightweight.
 
-## How it works
+```mermaid
+flowchart TB
+    subgraph HUB["Central management plane"]
+        TEAM["Teams and applications"]
+        API["Clavis API"]
+        DB[("PostgreSQL<br/>Encrypted source of truth")]
+        SYNC["Git sync worker"]
+        TEAM -->|"Manage secret groups"| API
+        API <--> DB
+        DB --> SYNC
+    end
+    SYNC -->|"Encrypted projection"| GIT1
+    SYNC -->|"Encrypted projection"| GIT2
+    SYNC -->|"Encrypted projection"| GIT3
+    subgraph DEST1["Production"]
+        GIT1["Git repository"]
+        RENDER1["Clavis render-only"]
+        K8S1["Kubernetes Secrets"]
+        GIT1 --> RENDER1 --> K8S1
+    end
+    subgraph DEST2["Staging"]
+        GIT2["Git repository"]
+        RENDER2["Clavis render-only"]
+        K8S2["Kubernetes Secrets"]
+        GIT2 --> RENDER2 --> K8S2
+    end
+    subgraph DEST3["Other environment"]
+        GIT3["Git repository"]
+        RENDER3["Clavis render-only"]
+        APP3["Application configuration"]
+        GIT3 --> RENDER3 --> APP3
+    end
+    style HUB fill:#e8f0fe,stroke:#4285f4,color:#202124
+    style DEST1 fill:#e8f5e9,stroke:#43a047,color:#202124
+    style DEST2 fill:#e8f5e9,stroke:#43a047,color:#202124
+    style DEST3 fill:#e8f5e9,stroke:#43a047,color:#202124
+```
+
+This architecture provides:
+
+* **Central secret management.** Teams define and update secrets in one place rather than maintaining independent encrypted copies across repositories.
+* **Independent destinations.** Encrypted projections can be synchronised to separate Git repositories for different applications, environments, clusters, or deployment boundaries.
+* **Git-native delivery.** Each destination follows its own GitOps workflow. Changes move through Git, and existing CI/CD or GitOps tooling handles deployment.
+* **Lightweight delivery nodes.** Render-only instances need neither a PostgreSQL connection nor access to the central database. They decrypt the projection and render the required configuration. A single node is usually sufficient, and Clavis can also run as a container during a CI workflow when rendering is needed there.
+* **Clear separation of responsibilities.** The central instance handles management, access control, encryption, and synchronisation. Destination instances handle local rendering and delivery.
+
+One central Clavis instance can serve many environments without requiring each environment to operate a full secret management service.
+
+### Encryption key rotation without rewriting Git history
+
+Key rotation is a common operational challenge with file-based secret encryption.
+
+Tools such as SOPS and Sealed Secrets tie encrypted files to the keys that protect them. Changing those keys can require re-encrypting or re-sealing files, distributing new decryption material, and ensuring every destination can still decrypt its secrets. Across multiple repositories and environments, that coordination becomes difficult to maintain.
+
+Clavis separates secret-payload encryption from key protection through envelope encryption.
+
+Each secret group has its own data-encryption key (DEK) that encrypts the secret payload. Tenant key-encryption keys (KEKs) protect the DEKs, and the platform root key protects the tenant KEKs. The encryption of the payload is therefore independent of the keys protecting the DEK.
+
+When a tenant KEK is rotated, Clavis unwraps the existing DEKs and rewraps them with the new KEK. The underlying secret payloads do not need to be decrypted and encrypted again.
+
+The rotation flow is:
+
+1. Clavis creates or provisions a new tenant KEK.
+2. Existing DEKs are rewrapped with the new KEK.
+3. The updated encrypted projections are synchronised to their configured Git destinations.
+4. Destination renderers receive the updated documents and continue rendering secrets with the appropriate decryption material.
+
+Clavis handles this Git synchronisation itself, so teams do not need to build and maintain a separate process.
+
+Keys are rotated centrally while destinations continue using Git-driven delivery. This is especially useful when secrets are distributed across multiple repositories, clusters, and environments, where manually locating and re-encrypting every copy is error-prone.
+
+### GitOps without making Git the secret management system
+
+Clavis supports GitOps without requiring Git to be the primary place where secrets are authored and managed.
+
+Teams manage secrets through Clavis, which maintains the encrypted source of truth and projects encrypted documents to the configured Git destinations. At deployment time, a render-only Clavis instance turns those documents into usable configuration.
+
+For Kubernetes, this means rendering standard Kubernetes Secret manifests that the existing deployment process can apply. The same separation allows destinations to render other application configuration formats when needed.
+
+A typical Argo CD or Flux workflow looks like this:
+
+```mermaid
+flowchart LR
+    A["Clavis central API"] --> B["Encrypted Git projection"]
+    B --> C["Git repository"]
+    C --> D["CI job or Kubernetes Job"]
+    D --> E["Clavis render-only container"]
+    E --> F["Rendered manifests"]
+    F --> G["Argo CD / Flux"]
+    G --> H["Application workloads"]
+    style A fill:#dbeafe,stroke:#2563eb,color:#172554
+    style E fill:#dcfce7,stroke:#16a34a,color:#14532d
+    style H fill:#fef3c7,stroke:#d97706,color:#78350f
+```
+
+The GitOps controller does not need to understand Clavis encryption. A preceding rendering step produces standard manifests, which can then be applied through the existing GitOps workflow.
+
+This preserves GitOps declarative delivery while keeping secret management, encryption, and key rotation in Clavis.
+
+Alternatively, the Clavis render-only container can run as a service in the cluster. An Argo CD plugin can call it during sync to turn a committed encrypted document into a decrypted Kubernetes Secret manifest.
+
+### How Clavis compares
+
+Clavis sits between file-encryption tools and full secrets management platforms. It offers more than encrypting files for Git, without the operational complexity of platforms built around dynamic credentials, PKI, and lease management.
+
+| Approach | What it provides | Where Clavis is different |
+| --- | --- | --- |
+| Clavis | Central encrypted secret store, multi-tenancy, scoped API access, envelope encryption, key rotation, and multi-destination encrypted Git projection. | Combines central secret management with lightweight, Git-driven delivery. The central instance manages secrets and synchronisation; destination instances only need rendering capability. |
+| Native Kubernetes Secrets | Cluster-native secret objects consumed through environment variables or volumes. | Provides central management, tenant isolation, encryption key hierarchies, and delivery across multiple clusters and environments. |
+| Sealed Secrets | Encrypts Kubernetes Secret manifests for Git; an in-cluster controller decrypts them using its sealing key. | Provides a central API, tenant-aware key management, and automated encrypted projections to multiple destinations instead of relying on encrypted manifests and per-cluster sealing keys as the management model. |
+| SOPS | Encrypts files in Git using age, PGP, or cloud KMS keys. | Provides a central secret store and secret-group model. Its Git projection offers a similar Git-friendly workflow, while envelope encryption and central synchronisation simplify key rotation across destinations. |
+| External Secrets Operator (ESO) | Synchronises secrets from external providers into Kubernetes Secrets. | Is the secret store itself, providing the management and encryption layer instead of requiring another external provider. |
+| HashiCorp Vault | A comprehensive secrets platform with dynamic credentials, leases, PKI, policies, and integrations. | Vault is the better fit when those capabilities are required. Clavis focuses on centralised static secret management and delivery with a smaller operational scope. |
+| Secrets Store CSI Driver | Mounts secrets from external providers into workload volumes. | Provides the storage, management, and encryption layer itself rather than acting as a bridge to another provider. |
+
+### When Clavis is the right fit
+
+Clavis is particularly useful when:
+
+* **You use Sealed Secrets across multiple clusters.** You want central secret management instead of treating encrypted Kubernetes manifests and cluster sealing keys as your source of truth. Clavis gives you one place to manage secrets and synchronise them to multiple destinations.
+* **You use SOPS and GitOps but want more structured key management.** You want encrypted configuration in Git without making individual repositories and their encryption keys responsible for the lifecycle of your secrets. Clavis handles envelope encryption, key rotation, and encrypted Git synchronisation centrally.
+* **You have multiple applications and environments.** You want teams to define secrets once and deliver them to different environments through independent Git repositories and deployment pipelines.
+* **You want a central management plane without central runtime dependencies.** Your environments should not need access to the Clavis database or a full Clavis deployment. A render-only instance at each destination is sufficient.
+* **You need a secret store, not a full secrets platform.** You need encrypted storage, tenant isolation, scoped access, key rotation, and reliable delivery, but not dynamic database credentials, PKI, or lease management. You may also need per-application rendering controlled through custom templates.
+
+Clavis provides central secret management, encrypted distribution, and GitOps-friendly delivery across environments.
+
+## Deep dive: How it works
 
 PostgreSQL is the authoritative store. Clavis encrypts secret values before writing them to the database.
 
@@ -108,6 +217,21 @@ Clavis uses envelope encryption:
 The platform root key is supplied through `PLATFORM_ROOT_KEY_FILE`. It can be managed as a key file or backed by a KMS-based key integration.
 
 Git projections contain encrypted payloads and wrapped keys. They do not contain plaintext secret values, unwrapped DEKs, or unwrapped KEKs.
+
+```mermaid
+flowchart TB
+    ROOT["Platform root key"]
+    KEK["Tenant key-encryption key (KEK)"]
+    DEK["Secret group data-encryption key (DEK)"]
+    DATA["Encrypted secret payload"]
+    ROOT -->|"Wraps"| KEK
+    KEK -->|"Wraps"| DEK
+    DEK -->|"Encrypts"| DATA
+    style ROOT fill:#dbeafe,stroke:#2563eb,color:#172554
+    style KEK fill:#e0e7ff,stroke:#4f46e5,color:#312e81
+    style DEK fill:#dcfce7,stroke:#16a34a,color:#14532d
+    style DATA fill:#fef3c7,stroke:#d97706,color:#78350f
+```
 
 ## Quick start
 
@@ -534,6 +658,10 @@ Last recorded audit: **20 December 2026**.
 | Test suite | 139 tests passed |
 | Line coverage | 73.0% |
 
+## License
+
+Clavis is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full license text.
+
 ---
 
-Clavis is built around a simple idea: **manage secrets centrally, keep stored and Git-projected values encrypted, and deliver standard Kubernetes Secrets where workloads need them.**
+Clavis is built around a simple idea: **manage secrets centrally, keep stored and Git-projected values encrypted, and deliver secrets where workloads need them.**
