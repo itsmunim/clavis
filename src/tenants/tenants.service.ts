@@ -186,6 +186,7 @@ export class TenantsService {
     dto: UpdateTenantDto,
     principal: AuthPrincipal,
     requestId: string | null,
+    skipTemplatingParam?: string,
   ): Promise<TenantResponse> {
     this.access.assertAccess(principal, tenantId);
 
@@ -326,7 +327,10 @@ export class TenantsService {
           if (!updated) {
             throw new NotFoundException('Tenant not found');
           }
-          return this.toTenantApiResponse(updated, false);
+          return this.toTenantApiResponse(
+            updated,
+            this.resolveSkipTemplating(updated.skipTemplating, skipTemplatingParam),
+          );
         },
       });
     } catch (error) {
