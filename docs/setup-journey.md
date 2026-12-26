@@ -19,7 +19,7 @@ mkdir clavis-setup && cd clavis-setup
 
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/secrets:/secrets" \
-  ghcr.io/itsmunim/clavis:v0.0.15 \
+  ghcr.io/itsmunim/clavis:v0.1.0 \
   node scripts/generate-keys.mjs /secrets
 ```
 
@@ -32,7 +32,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/secrets:/secrets" \
   -e TOKEN_SIGNING_KEY_FILE=/secrets/token-signing-key \
   -e BOOTSTRAP_TOKEN_FILE=/secrets/bootstrap-token \
-  ghcr.io/itsmunim/clavis:v0.0.15 \
+  ghcr.io/itsmunim/clavis:v0.1.0 \
   node scripts/generate-bootstrap-token.mjs
 ```
 
@@ -61,7 +61,7 @@ docker run --rm --network clavis \
   -e DATABASE_USERNAME=clavis \
   -e DATABASE_PASSWORD=replace-me \
   -e DATABASE_DBNAME=clavis \
-  ghcr.io/itsmunim/clavis:v0.0.15 \
+  ghcr.io/itsmunim/clavis:v0.1.0 \
   node dist/database/migrate.js up
 ```
 
@@ -79,7 +79,7 @@ docker run -d --name clavis --network clavis -p 3000:3000 \
   -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
   -e TOKEN_SIGNING_KEY_FILE=/run/secrets/token-signing-key \
   -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
-  ghcr.io/itsmunim/clavis:v0.0.15
+  ghcr.io/itsmunim/clavis:v0.1.0
 
 curl -fsS http://localhost:3000/health/ready
 ```
