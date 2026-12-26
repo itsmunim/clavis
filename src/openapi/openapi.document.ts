@@ -329,6 +329,54 @@ export function buildOpenApiDocument(): OpenAPIObject {
             },
           },
         },
+        SecretGroupKey: {
+          type: 'object',
+          properties: {
+            key: { type: 'string' },
+            value: { type: 'string' },
+            payloadVersion: { type: 'integer' },
+            revision: { type: 'integer' },
+            rowVersion: { type: 'integer' },
+          },
+        },
+        SecretGroupKeyMutation: {
+          type: 'object',
+          properties: {
+            key: { type: 'string' },
+            revision: { type: 'integer' },
+            rowVersion: { type: 'integer' },
+          },
+        },
+        SetSecretKey: {
+          type: 'object',
+          required: ['value'],
+          properties: {
+            value: { type: 'string' },
+          },
+        },
+        RenderSecretGroupFromGitRequest: {
+          type: 'object',
+          required: ['tenant', 'secretGroup'],
+          properties: {
+            tenant: {
+              type: 'object',
+              additionalProperties: true,
+              description: 'EncryptedTenant document read from Git.',
+            },
+            secretGroup: {
+              type: 'object',
+              additionalProperties: true,
+              description: 'EncryptedSecretGroup document read from Git.',
+            },
+            outputTemplate: {
+              type: 'string',
+              maxLength: 16384,
+              description:
+                'Optional JSON/YAML template. Available fields include tenantId, secretGroupId, name, payloadVersion, revision, data.<key>, plaintext.<key>, tenant.<field>, and secretGroup.<field>. When omitted, the plaintext secret-group JSON is returned.',
+            },
+            format: { type: 'string', enum: ['json', 'yaml'], default: 'json' },
+          },
+        },
         KubernetesRenderOptions: {
           type: 'object',
           properties: {
@@ -395,9 +443,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
             apiBaseUrl: { type: 'string', nullable: true, example: 'https://gitlab.com/api/v4' },
             branch: { type: 'string', default: 'main' },
             basePath: { type: 'string', default: '', example: 'clusters/prod' },
-            accessToken: { type: 'string', description: 'Stored encrypted; never returned.' },
-            syncMode: { type: 'string', enum: ['DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST'], default: 'DIRECT_COMMIT' },
-            deletionPolicy: { type: 'string', enum: ['DELETE', 'TOMBSTONE'], default: 'TOMBSTONE' },
+            accessToken: { type: 'string', description: 'Stored encrypted; never returned. The credential must allow direct commits to the configured branch.' },
           },
         },
         GitDestinationUpdate: {
@@ -411,8 +457,6 @@ export function buildOpenApiDocument(): OpenAPIObject {
             branch: { type: 'string' },
             basePath: { type: 'string' },
             accessToken: { type: 'string' },
-            syncMode: { type: 'string', enum: ['DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST'] },
-            deletionPolicy: { type: 'string', enum: ['DELETE', 'TOMBSTONE'] },
             status: { type: 'string', enum: ['ACTIVE', 'PAUSED'] },
           },
         },
@@ -428,8 +472,6 @@ export function buildOpenApiDocument(): OpenAPIObject {
             apiBaseUrl: { type: 'string', nullable: true },
             branch: { type: 'string' },
             basePath: { type: 'string' },
-            syncMode: { type: 'string' },
-            deletionPolicy: { type: 'string' },
             status: { type: 'string', enum: ['ACTIVE', 'PAUSED', 'ERROR'] },
             lastErrorCode: { type: 'string', nullable: true },
             lastCommitSha: { type: 'string', nullable: true },
@@ -950,6 +992,32 @@ export function buildOpenApiDocument(): OpenAPIObject {
             '404': errorResponse,
           },
         },
+        delete: {
+          tags: ['Tenants'],
+          summary: 'Permanently delete a tenant and all associated data',
+          description:
+            'Irreversible. Permanently deletes the tenant, every secret group, all encryption keys and encrypted payloads, and removes the tenant and secret-group documents from the linked Git destination. Audit records are retained. This action cannot be undone or recovered. Confirm by passing the exact tenant name in confirm.',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            {
+              name: 'confirm',
+              in: 'query',
+              required: true,
+              schema: { type: 'string' },
+              description:
+                'Exact tenant name. Deleting a tenant is permanent: all secret groups, keys, values, and Git-projected files are removed and cannot be recovered. Audit records are kept.',
+            },
+          ],
+          responses: {
+            '204': { description: 'Tenant permanently deleted' },
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '409': errorResponse,
+            '502': errorResponse,
+          },
+        },
       },
       '/api/v1/tenants/{tenantId}/secret-groups': {
         post: {
@@ -1031,16 +1099,20 @@ export function buildOpenApiDocument(): OpenAPIObject {
         },
         delete: {
           tags: ['Secret groups'],
-          summary: 'Soft-delete a secret group',
+          summary: 'Permanently delete a secret group',
+          description:
+            'Irreversible. Deletes the secret group and its encrypted payload, removes its document from the linked Git destination, and cannot be recovered. Audit records are retained.',
           parameters: [
             { $ref: '#/components/parameters/TenantId' },
             { $ref: '#/components/parameters/SecretGroupId' },
           ],
           responses: {
-            '204': { description: 'Deleted' },
+            '204': { description: 'Secret group permanently deleted' },
             '401': errorResponse,
             '403': errorResponse,
             '404': errorResponse,
+            '409': errorResponse,
+            '502': errorResponse,
           },
         },
       },
@@ -1063,6 +1135,66 @@ export function buildOpenApiDocument(): OpenAPIObject {
             '403': errorResponse,
             '404': errorResponse,
             '412': errorResponse,
+          },
+        },
+      },
+      '/api/v1/tenants/{tenantId}/secret-groups/{secretGroupId}/keys/{key}': {
+        get: {
+          tags: ['Secret groups'],
+          summary: 'Read a single plaintext key',
+          description: 'Requires secret-group:key:read. Response is sent with Cache-Control: no-store.',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/SecretGroupId' },
+            { name: 'key', in: 'path', required: true, schema: { type: 'string' }, description: 'Secret data key.' },
+          ],
+          responses: {
+            '200': jsonResponse('Single plaintext key', { $ref: '#/components/schemas/SecretGroupKey' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '409': errorResponse,
+            '422': errorResponse,
+          },
+        },
+        put: {
+          tags: ['Secret groups'],
+          summary: 'Set (upsert) a single plaintext key',
+          description: 'Requires secret-group:key:write. Re-encrypts the secret-group payload and queues a Git projection update.',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/SecretGroupId' },
+            { name: 'key', in: 'path', required: true, schema: { type: 'string' }, description: 'Secret data key.' },
+          ],
+          requestBody: jsonBody({ $ref: '#/components/schemas/SetSecretKey' }, { value: 'new-value' }),
+          responses: {
+            '200': jsonResponse('Updated key metadata', { $ref: '#/components/schemas/SecretGroupKeyMutation' }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '409': errorResponse,
+            '422': errorResponse,
+          },
+        },
+        delete: {
+          tags: ['Secret groups'],
+          summary: 'Delete a single key',
+          description: 'Requires secret-group:key:write. Re-encrypts the secret-group payload and queues a Git projection update.',
+          parameters: [
+            { $ref: '#/components/parameters/TenantId' },
+            { $ref: '#/components/parameters/SecretGroupId' },
+            { name: 'key', in: 'path', required: true, schema: { type: 'string' }, description: 'Secret data key.' },
+          ],
+          responses: {
+            '204': { description: 'Key deleted' },
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '404': errorResponse,
+            '409': errorResponse,
+            '422': errorResponse,
           },
         },
       },
@@ -1137,6 +1269,31 @@ export function buildOpenApiDocument(): OpenAPIObject {
           responses: {
             '200': {
               description: 'Kubernetes Secret manifest (JSON or YAML)',
+              headers: { 'Cache-Control': { schema: { type: 'string', example: 'no-store' } } },
+              content: {
+                'application/json': { schema: { type: 'object', additionalProperties: true } },
+                'application/yaml': { schema: { type: 'string' } },
+              },
+            },
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
+            '422': errorResponse,
+          },
+        },
+      },
+      '/api/v1/render/secret-group': {
+        post: {
+          tags: ['Rendering'],
+          summary: 'Reverse-render a plaintext secret group from Git documents',
+          description:
+            'No database lookup. Pass the EncryptedTenant and EncryptedSecretGroup documents read from Git. ' +
+            'Without outputTemplate, returns the plaintext secret group. With outputTemplate, returns the rendered object. Requires secret-group:read-plaintext and a matching tenant claim.',
+          requestBody: jsonBody({ $ref: '#/components/schemas/RenderSecretGroupFromGitRequest' }),
+          responses: {
+            '200': {
+              description: 'Plaintext secret group or rendered template output (JSON or YAML)',
               headers: { 'Cache-Control': { schema: { type: 'string', example: 'no-store' } } },
               content: {
                 'application/json': { schema: { type: 'object', additionalProperties: true } },

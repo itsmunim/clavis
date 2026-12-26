@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import type { EnqueueOutboxInput, OutboxEnqueueResult } from '../types/index.js';
+import type {
+  EnqueueFileDeletionInput,
+  EnqueueOutboxInput,
+  OutboxEnqueueResult,
+} from '../types/index.js';
 import { randomUUID } from 'node:crypto';
 import { EntityManager, QueryDeepPartialEntity } from 'typeorm';
 import { OutboxEventEntity } from './entities/outbox-event.entity.js';
@@ -41,7 +45,7 @@ export class OutboxService {
     // that matters.
     const coalesceResult = await manager.query(
       `UPDATE outbox_events e
-          SET payload = $4, event_type = $5, available_at = now()
+          SET payload = $4, event_type = $5, destination_id = $6, available_at = now()
         WHERE e.id = (
           SELECT candidate.id
             FROM outbox_events candidate
@@ -66,6 +70,7 @@ export class OutboxService {
         input.aggregateId,
         JSON.stringify(input.payload),
         input.eventType,
+        destinationId,
       ],
     );
     const coalesced = updateReturningRows<{ id: string }>(coalesceResult);
@@ -81,6 +86,7 @@ export class OutboxService {
       aggregateType: input.aggregateType,
       aggregateId: input.aggregateId,
       tenantId: input.tenantId,
+      destinationId,
       eventType: input.eventType,
       payload: input.payload,
       dependsOnEventId: input.dependsOnEventId ?? null,
@@ -96,6 +102,37 @@ export class OutboxService {
 
     await this.ensureDestinationBatch(manager, destinationId);
     return { enqueued: true, eventId };
+  }
+
+  async enqueueFileDeletion(
+    manager: EntityManager,
+    input: EnqueueFileDeletionInput,
+  ): Promise<void> {
+    const now = new Date();
+    await manager.getRepository(OutboxEventEntity).insert({
+      id: randomUUID(),
+      aggregateType: 'git_deletion',
+      aggregateId: input.secretGroupId,
+      tenantId: input.tenantId,
+      destinationId: input.destinationId,
+      eventType: 'GIT_FILE_DELETE',
+      payload: {
+        tenantId: input.tenantId,
+        secretGroupId: input.secretGroupId,
+        paths: input.paths,
+        reason: input.reason,
+      },
+      dependsOnEventId: null,
+      createdAt: now,
+      availableAt: now,
+      status: 'PENDING',
+      attempts: 0,
+      lockedBy: null,
+      lockedUntil: null,
+      lastErrorCode: null,
+      completedAt: null,
+    } as unknown as QueryDeepPartialEntity<OutboxEventEntity>);
+    await this.ensureDestinationBatch(manager, input.destinationId);
   }
 
   private async ensureDestinationBatch(

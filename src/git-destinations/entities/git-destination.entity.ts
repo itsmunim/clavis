@@ -7,10 +7,8 @@ import {
   Unique,
 } from 'typeorm';
 import type {
-  GitDeletionPolicy,
   GitDestinationStatus,
   GitProviderName,
-  GitSyncMode,
 } from '../../types/index.js';
 
 @Entity({ name: 'git_destinations' })
@@ -20,14 +18,6 @@ import type {
 )
 @Index('git_destinations_created_idx', ['createdAt'])
 @Check('git_destinations_provider_check', "provider IN ('GITHUB', 'GITLAB')")
-@Check(
-  'git_destinations_sync_mode_check',
-  "sync_mode IN ('DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST')",
-)
-@Check(
-  'git_destinations_deletion_policy_check',
-  "deletion_policy IN ('DELETE', 'TOMBSTONE')",
-)
 @Check(
   'git_destinations_status_check',
   "status IN ('ACTIVE', 'PAUSED', 'ERROR')",
@@ -68,12 +58,6 @@ export class GitDestinationEntity {
 
   @Column({ type: 'bytea', name: 'credential_auth_tag' })
   credentialAuthTag!: Buffer;
-
-  @Column({ type: 'text', name: 'sync_mode', default: 'DIRECT_COMMIT' })
-  syncMode!: GitSyncMode;
-
-  @Column({ type: 'text', name: 'deletion_policy', default: 'TOMBSTONE' })
-  deletionPolicy!: GitDeletionPolicy;
 
   @Column({ type: 'text', default: 'ACTIVE' })
   status!: GitDestinationStatus;

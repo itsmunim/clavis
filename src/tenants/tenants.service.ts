@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   HttpStatus,
   Inject,
   Injectable,
@@ -33,6 +34,15 @@ import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { KEY_ENCRYPTION_PROVIDER } from '../key-management/key-provider.constants.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { GitDestinationsService } from '../git-destinations/git-destinations.service.js';
+import { GitProjectionCleanupService } from '../git-destinations/git-projection-cleanup.service.js';
+import { GitDestinationEntity } from '../git-destinations/entities/git-destination.entity.js';
+import { GitSyncError } from '../git-sync/git-sync.error.js';
+import {
+  buildProjectionPath,
+  buildTenantProjectionPath,
+  normalizeBasePath,
+} from '../git-sync/template/projection-path.js';
+import { SecretGroupEntity } from '../secret-groups/entities/secret-group.entity.js';
 import { TenantKeyVersionRepository } from '../key-management/tenant-key-version.repository.js';
 import { UpdateTenantDto } from './dto/update-tenant.dto.js';
 import { TenantEntity } from './entities/tenant.entity.js';
@@ -50,6 +60,7 @@ export class TenantsService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly gitDestinations: GitDestinationsService,
+    private readonly gitCleanup: GitProjectionCleanupService,
     private readonly templates: TemplatesRepository,
     @Inject(KEY_ENCRYPTION_PROVIDER)
     private readonly keyProvider: KeyEncryptionProvider,
@@ -195,7 +206,7 @@ export class TenantsService {
         scope: `tenant:update:${tenantId}`,
         requestHash: hashRequest(dto),
         handler: async (manager) => {
-          const tenant = await this.tenants.findById(tenantId, manager);
+          const tenant = await this.tenants.findByIdForUpdate(tenantId, manager);
           if (!tenant || tenant.status === 'DELETED') {
             throw new NotFoundException('Tenant not found');
           }
@@ -342,6 +353,183 @@ export class TenantsService {
       }
       throw error;
     }
+  }
+
+  async delete(
+    tenantId: string,
+    confirm: string | undefined,
+    principal: AuthPrincipal,
+    requestId: string | null,
+  ): Promise<void> {
+    this.access.assertAccess(principal, tenantId);
+    try {
+      await this.idempotency.execute<void>({
+        scope: `tenant:delete:${tenantId}`,
+        requestHash: hashRequest({ tenantId }),
+        handler: async (manager) => {
+          const tenant = await this.tenants.findByIdForUpdate(tenantId, manager);
+          if (!tenant) {
+            throw new NotFoundException('Tenant not found');
+          }
+          if (confirm !== tenant.name) {
+            throw new BadRequestException(
+              'Confirmation does not match. Deleting a tenant is permanent and removes all secret groups, keys, encrypted values, and Git-projected files. Pass confirm with the exact tenant name.',
+            );
+          }
+
+          const rotationJobs = (await manager.query(
+            `SELECT status FROM key_rotation_jobs WHERE tenant_id = $1 FOR UPDATE`,
+            [tenantId],
+          )) as Array<{ status: string }>;
+          if (rotationJobs.some((job) => job.status === 'RUNNING')) {
+            throw new ConflictException({
+              statusCode: HttpStatus.CONFLICT,
+              error: 'Conflict',
+              code: 'ROTATION_IN_PROGRESS',
+              message: 'Wait for the active key rotation job to finish, then retry tenant deletion.',
+            });
+          }
+          await manager.query(
+            `UPDATE key_rotation_jobs
+                SET status = 'CANCELLED', completed_at = now(), updated_at = now()
+              WHERE tenant_id = $1 AND status = 'QUEUED'`,
+            [tenantId],
+          );
+
+          const groups = await manager.getRepository(SecretGroupEntity).find({
+            where: { tenantId },
+            order: { createdAt: 'ASC' },
+          });
+
+          let destination: GitDestinationEntity | null = null;
+          if (tenant.gitDestinationId) {
+            destination = await this.gitDestinations.requireDestination(
+              tenant.gitDestinationId,
+              manager,
+            );
+            await this.gitCleanup.lockDestination(manager, destination);
+            const paths = this.tenantProjectionPaths(tenant, destination);
+            await this.gitCleanup.deletePaths(
+              destination,
+              paths,
+              `chore(clavis): delete tenant ${tenant.name}`,
+            );
+          }
+
+          await manager.query(`DELETE FROM key_rotation_job_items WHERE tenant_id = $1`, [
+            tenantId,
+          ]);
+          await manager.query(`DELETE FROM key_rotation_jobs WHERE tenant_id = $1`, [tenantId]);
+          await manager.query(
+            `DELETE FROM outbox_events
+              WHERE tenant_id = $1 AND depends_on_event_id IS NOT NULL`,
+            [tenantId],
+          );
+          await manager.query(`DELETE FROM outbox_events WHERE tenant_id = $1`, [tenantId]);
+
+          if (destination) {
+            for (const group of groups) {
+              const paths = this.groupProjectionPaths(tenant, group, destination);
+              if (paths.length > 0) {
+                await this.outbox.enqueueFileDeletion(manager, {
+                  destinationId: destination.id,
+                  tenantId,
+                  secretGroupId: group.id,
+                  paths,
+                  reason: 'tenant_deleted',
+                });
+              }
+            }
+          }
+
+          await manager.query(`DELETE FROM secret_groups WHERE tenant_id = $1`, [tenantId]);
+          await manager.query(`DELETE FROM tenant_key_versions WHERE tenant_id = $1`, [tenantId]);
+          await this.tenants.delete(tenantId, manager);
+
+          await this.audit.record(
+            {
+              tenantId,
+              actorId: principal.subject,
+              operation: 'tenant.deleted',
+              resourceType: 'tenant',
+              resourceId: tenantId,
+              requestId,
+              outcome: 'SUCCESS',
+              metadata: {
+                name: tenant.name,
+                secretGroupCount: groups.length,
+                destinationId: destination?.id ?? null,
+                deletionEvents: destination ? groups.filter((g) => this.groupProjectionPaths(tenant, g, destination).length > 0).length : 0,
+              },
+            },
+            manager,
+          );
+        },
+      });
+    } catch (error) {
+      if (error instanceof GitSyncError) {
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.BAD_GATEWAY,
+            error: 'Bad Gateway',
+            code: error.code,
+            message: `Could not delete Git projection: ${error.message}. Tenant was not deleted.`,
+          },
+          HttpStatus.BAD_GATEWAY,
+        );
+      }
+      throw error;
+    }
+  }
+
+  private tenantProjectionPaths(
+    tenant: TenantEntity,
+    destination: GitDestinationEntity,
+  ): string[] {
+    const basePath = normalizeBasePath(destination.basePath);
+    const computed = buildTenantProjectionPath({
+      basePath,
+      fileExtension: tenant.syncFileExtension,
+      tenant: {
+        id: tenant.id,
+        name: tenant.name,
+        metadata: tenant.metadata ?? {},
+        syncLocation: tenant.syncLocation,
+        fileName: tenant.fileName,
+      },
+    });
+    return [tenant.lastPublishedPath, computed].filter(
+      (path): path is string => typeof path === 'string' && path.length > 0,
+    );
+  }
+
+  private groupProjectionPaths(
+    tenant: TenantEntity,
+    group: SecretGroupEntity,
+    destination: GitDestinationEntity,
+  ): string[] {
+    const basePath = normalizeBasePath(destination.basePath);
+    const computed = buildProjectionPath({
+      basePath,
+      fileExtension: group.syncFileExtension,
+      tenant: {
+        id: tenant.id,
+        name: tenant.name,
+        metadata: tenant.metadata ?? {},
+        syncLocation: tenant.syncLocation,
+        fileName: tenant.fileName,
+      },
+      secretGroup: {
+        id: group.id,
+        name: group.name,
+        metadata: group.metadata ?? {},
+        syncLocation: group.syncLocation,
+        fileName: group.fileName,
+      },
+    });
+    return [group.lastPublishedPath, computed].filter(
+      (path): path is string => typeof path === 'string' && path.length > 0,
+    );
   }
 
   private async resolveTemplate(name: string | null): Promise<string | null> {

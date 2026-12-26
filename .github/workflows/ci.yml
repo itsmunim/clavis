@@ -132,12 +132,28 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Pin documented version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/update-readme-version.mjs "$VERSION"
+          if git diff --quiet -- README.md docs/setup-journey.md package.json; then
+            echo "Documentation already pinned to $VERSION."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md docs/setup-journey.md package.json
+            git commit -m "docs: pin $VERSION [skip ci]"
+            git push origin HEAD:main
+          fi
+
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           gh release create "$VERSION" \
-            --target "$GITHUB_SHA" \
+            --target "$(git rev-parse HEAD)" \
             --title "$VERSION" \
             --generate-notes

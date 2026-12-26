@@ -28,8 +28,9 @@ import {
 } from '../render/config-documents.js';
 import { GitSyncError } from './git-sync.error.js';
 import { GitProviderRegistry } from './providers/git-providers.module.js';
-import { buildTombstoneDocument, renderGitDocument } from './render.js';
+import { renderGitDocument } from './render.js';
 import { commitChangesWithRetry } from './write-with-retry.js';
+import { destinationLockKey } from './destination-lock.js';
 import {
   buildProjectionPath,
   buildTenantProjectionPath,
@@ -134,8 +135,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       `INSERT INTO git_destination_batches (destination_id, flush_at)
        SELECT d.id, now() + make_interval(secs => $1::int)
         FROM outbox_events e
-        JOIN tenants t ON t.id = e.tenant_id
-        JOIN git_destinations d ON d.id = t.git_destination_id
+        JOIN git_destinations d ON d.id = e.destination_id
         WHERE e.status = 'PENDING'
           AND d.status IN ('ACTIVE', 'ERROR')
           AND NOT EXISTS (
@@ -373,8 +373,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
               e.event_type, e.payload, e.depends_on_event_id,
               e.attempts, e.created_at
          FROM outbox_events e
-         JOIN tenants t ON t.id = e.tenant_id
-        WHERE t.git_destination_id = $1
+        WHERE e.destination_id = $1
           AND (e.status = 'PENDING' OR (e.status = 'PROCESSING' AND e.locked_until < now()))
         ORDER BY e.created_at ASC, e.id ASC`,
       [destinationId],
@@ -462,6 +461,13 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
 
     const tenantEvents = events.filter((event) => event.aggregate_type === 'tenant');
     const groupEvents = events.filter((event) => event.aggregate_type === 'secret_group');
+    const deletionEvents = events.filter((event) => event.aggregate_type === 'git_deletion');
+
+    for (const event of deletionEvents) {
+      changes.push(...this.renderDeletionEvent(event));
+      processed.push(event);
+      processedIds.add(event.id);
+    }
 
     for (const event of tenantEvents) {
       const rendered = await this.renderTenantEvent(manager, event, destination);
@@ -491,6 +497,15 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     }
 
     return { changes, processed, skipped, pathUpdates };
+  }
+
+  private renderDeletionEvent(event: GitBatchEventRow): GitBatchFileChange[] {
+    const paths = typeof event.payload?.paths === 'object' && Array.isArray(event.payload.paths)
+      ? event.payload.paths.filter(
+          (path): path is string => typeof path === 'string' && path.length > 0,
+        )
+      : [];
+    return paths.map((path) => ({ event, path, content: null }));
   }
 
   private async renderTenantEvent(
@@ -566,7 +581,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    let content: string | null;
+    let content: string | null = null;
     if (state.group.status === 'ACTIVE') {
       const template =
         state.group.skipTemplating || !state.group.outputTemplateName
@@ -578,46 +593,11 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
         outputTemplateFormat: template?.format ?? null,
         fileExtension: state.group.syncFileExtension,
       });
-    } else if (destination.deletionPolicy === 'DELETE') {
-      content = null;
-    } else {
-      const template =
-        state.group.skipTemplating || !state.group.outputTemplateName
-          ? null
-          : await this.templates.getTemplate(state.group.outputTemplateName, manager);
-      content = renderGitDocument({
-        document: buildTombstoneDocument({
-          tenantId: state.group.tenantId,
-          secretGroupId: state.group.id,
-          name: state.group.name,
-          revision: state.group.revision,
-          deletedAt: state.group.updatedAt,
-        }),
-        outputTemplateContent: template?.content ?? null,
-        outputTemplateFormat: template?.format ?? null,
-        fileExtension: state.group.syncFileExtension,
-      });
     }
 
     const changes: GitBatchFileChange[] = [{ event, path, content }];
     if (state.group.lastPublishedPath && state.group.lastPublishedPath !== path) {
-      let cleanupContent: string | null = null;
-      if (destination.deletionPolicy !== 'DELETE') {
-        const oldExtension = state.group.lastPublishedPath.endsWith('.json') ? 'json' : 'yaml';
-        cleanupContent = renderGitDocument({
-          document: buildTombstoneDocument({
-            tenantId: state.group.tenantId,
-            secretGroupId: state.group.id,
-            name: state.group.name,
-            revision: state.group.revision,
-            deletedAt: state.group.updatedAt,
-          }),
-          outputTemplateContent: null,
-          outputTemplateFormat: null,
-          fileExtension: oldExtension,
-        });
-      }
-      changes.push({ event, path: state.group.lastPublishedPath, content: cleanupContent });
+      changes.push({ event, path: state.group.lastPublishedPath, content: null });
     }
 
     return {
@@ -692,11 +672,8 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
               last_error_code = NULL,
               locked_by = NULL,
               locked_until = NULL
-        WHERE id IN (
-          SELECT e.id FROM outbox_events e
-          JOIN tenants t ON t.id = e.tenant_id
-          WHERE t.git_destination_id = $1 AND e.status IN ('PENDING', 'PROCESSING')
-        )`,
+        WHERE destination_id = $1
+          AND status IN ('PENDING', 'PROCESSING')`,
       [destinationId],
     );
   }
@@ -798,13 +775,7 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     destination: GitDestinationEntity,
     work: (manager: EntityManager) => Promise<T>,
   ): Promise<T> {
-    const target = [
-      destination.provider,
-      destination.apiBaseUrl ?? '',
-      `${destination.repositoryOwnerOrGroup}/${destination.repositoryName}`.toLowerCase(),
-      destination.branch,
-    ].join(':');
-    const lockKey = `clavis:git-destination:${target}`;
+    const lockKey = destinationLockKey(destination);
     return this.dataSource.transaction(async (manager) => {
       await manager.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [lockKey]);
       return work(manager);

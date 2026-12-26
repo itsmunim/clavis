@@ -4,39 +4,12 @@ import type {
   EncryptedSecretGroupConfig,
   EncryptedTenantConfig,
   TemplateFormat,
-  TombstoneDocument,
 } from '../types/index.js';
 import { GitSyncError } from './git-sync.error.js';
 import { renderHandlebarsTemplateString } from '../templates/handlebars-renderer.js';
 
-export function buildTombstoneDocument(input: {
-  tenantId: string;
-  secretGroupId: string;
-  name: string;
-  revision: number;
-  deletedAt: Date | string | null;
-}): TombstoneDocument {
-  const deletedAt =
-    input.deletedAt instanceof Date
-      ? input.deletedAt.toISOString()
-      : input.deletedAt
-        ? new Date(input.deletedAt).toISOString()
-        : null;
-  return {
-    apiVersion: 'clavis.io/v1',
-    kind: 'EncryptedSecretGroupTombstone',
-    metadata: {
-      tenantId: input.tenantId,
-      secretGroupId: input.secretGroupId,
-      name: input.name,
-      revision: input.revision,
-      deletedAt,
-    },
-  };
-}
-
 export function renderGitDocument(input: {
-  document: EncryptedSecretGroupConfig | EncryptedTenantConfig | TombstoneDocument;
+  document: EncryptedSecretGroupConfig | EncryptedTenantConfig;
   outputTemplateContent: string | null;
   outputTemplateFormat: TemplateFormat | null;
   fileExtension: 'json' | 'yaml';
@@ -116,18 +89,6 @@ function validateRenderedDocument(content: string, fileExtension: 'json' | 'yaml
       throw new GitSyncError(
         'INVALID_RENDERED_OUTPUT',
         'Rendered document is missing required encryption fields',
-      );
-    }
-  } else if (record.kind === 'EncryptedSecretGroupTombstone') {
-    const metadata = record.metadata as Record<string, unknown> | undefined;
-    if (
-      !metadata ||
-      typeof metadata.tenantId !== 'string' ||
-      typeof metadata.secretGroupId !== 'string'
-    ) {
-      throw new GitSyncError(
-        'INVALID_RENDERED_OUTPUT',
-        'Rendered tombstone is missing required metadata',
       );
     }
   } else if (record.kind === 'EncryptedTenant') {

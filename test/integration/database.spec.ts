@@ -52,7 +52,10 @@ describe('PostgreSQL migrations (integration)', () => {
     const migrations: { name: string }[] = await dataSource.query(
       'SELECT name FROM schema_migrations',
     );
-    expect(migrations.map((row) => row.name)).toEqual(['InitialSchema1797942119707']);
+    expect(migrations.map((row) => row.name)).toEqual([
+      'InitialSchema1797942119707',
+      'HardDeleteAndDirectCommit1798305813435',
+    ]);
   });
 
   it('creates the critical indexes and constraints', async () => {
@@ -64,6 +67,7 @@ describe('PostgreSQL migrations (integration)', () => {
         'tenant_key_versions_one_active_per_tenant',
         'secret_groups_tenant_kek_idx',
         'outbox_events_status_available_idx',
+        'outbox_events_destination_status_idx',
       ]),
     );
   });

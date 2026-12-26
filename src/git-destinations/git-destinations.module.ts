@@ -9,6 +9,7 @@ import { GitCredentialCryptoService } from './git-credential-crypto.service.js';
 import { GitDestinationRepository } from './git-destination.repository.js';
 import { GitDestinationsController } from './git-destinations.controller.js';
 import { GitDestinationsService } from './git-destinations.service.js';
+import { GitProjectionCleanupService } from './git-projection-cleanup.service.js';
 
 @Module({
   imports: [
@@ -24,7 +25,13 @@ import { GitDestinationsService } from './git-destinations.service.js';
     GitDestinationsService,
     GitDestinationRepository,
     GitCredentialCryptoService,
+    GitProjectionCleanupService,
   ],
-  exports: [GitDestinationsService, GitDestinationRepository, GitCredentialCryptoService],
+  exports: [
+    GitDestinationsService,
+    GitDestinationRepository,
+    GitCredentialCryptoService,
+    GitProjectionCleanupService,
+  ],
 })
 export class GitDestinationsModule {}

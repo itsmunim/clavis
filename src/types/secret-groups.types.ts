@@ -68,3 +68,17 @@ export interface PlaintextSecretGroupResponse {
   revision: number;
   data: Record<string, string>;
 }
+
+export interface SecretGroupKeyResponse {
+  key: string;
+  value: string;
+  payloadVersion: number;
+  revision: number;
+  rowVersion: number;
+}
+
+export interface SecretGroupKeyMutationResponse {
+  key: string;
+  revision: number;
+  rowVersion: number;
+}

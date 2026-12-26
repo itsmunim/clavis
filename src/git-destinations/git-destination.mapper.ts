@@ -12,8 +12,6 @@ export function toGitDestinationResponse(entity: GitDestinationEntity): GitDesti
     apiBaseUrl: entity.apiBaseUrl,
     branch: entity.branch,
     basePath: entity.basePath,
-    syncMode: entity.syncMode,
-    deletionPolicy: entity.deletionPolicy,
     status: entity.status,
     lastErrorCode: entity.lastErrorCode,
     lastCommitSha: entity.lastCommitSha,

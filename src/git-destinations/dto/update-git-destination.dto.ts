@@ -47,14 +47,6 @@ export class UpdateGitDestinationDto {
   accessToken?: string;
 
   @IsOptional()
-  @IsIn(['DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST'])
-  syncMode?: 'DIRECT_COMMIT' | 'PULL_REQUEST' | 'MERGE_REQUEST';
-
-  @IsOptional()
-  @IsIn(['DELETE', 'TOMBSTONE'])
-  deletionPolicy?: 'DELETE' | 'TOMBSTONE';
-
-  @IsOptional()
   @IsIn(['ACTIVE', 'PAUSED'])
   status?: 'ACTIVE' | 'PAUSED';
 }

@@ -13,3 +13,11 @@ export interface OutboxEnqueueResult {
   enqueued: boolean;
   eventId: string | null;
 }
+
+export interface EnqueueFileDeletionInput {
+  destinationId: string;
+  tenantId: string;
+  secretGroupId: string;
+  paths: string[];
+  reason: string;
+}

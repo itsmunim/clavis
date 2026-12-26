@@ -35,10 +35,16 @@
 ## Git sync
 
 - [ ] Destination tokens are scoped to the minimum repository and permissions.
-- [ ] Branch protection/PR mode is used where direct commits are unacceptable.
+- [ ] Destination branches and credentials allow direct commits from Clavis;
+      pull-request/merge-request sync workflows are not supported.
 - [ ] Path templates are restricted; base paths and sync locations reject
       traversal and absolute paths.
-- [ ] Deletion policy matches retention requirements (`TOMBSTONE` recommended).
+- [ ] Hard deletion is understood as irreversible: tenant/secret-group deletes
+      purge PostgreSQL rows and current-branch Git files; backups and Git history
+      retain encrypted copies until expiry, and audit records are kept.
+- [ ] Decrypt-only limitations (no database lookup, stale projections during
+      partitions/pending sync, previously fetched documents/Git history) are
+      accepted or callers use the database-backed API directly.
 - [ ] Remote content is treated as untrusted and validated before write.
 
 ## Supply chain and operations

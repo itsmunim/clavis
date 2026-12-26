@@ -28,10 +28,6 @@ export class GitLabProvider implements GitSyncProvider {
     return encodeURIComponent(identifier);
   }
 
-  private syncBranch(config: GitDestinationRuntimeConfig): string {
-    return `clavis/sync-${config.branch.replace(/[^A-Za-z0-9._-]+/g, '-')}`;
-  }
-
   private headers(config: GitDestinationRuntimeConfig): Record<string, string> {
     return {
       'PRIVATE-TOKEN': config.credential,
@@ -59,75 +55,6 @@ export class GitLabProvider implements GitSyncProvider {
     return response?.data ?? null;
   }
 
-  private async branchExists(
-    config: GitDestinationRuntimeConfig,
-    branch: string,
-  ): Promise<boolean> {
-    const data = await this.request(
-      config,
-      'GET',
-      `/repository/branches/${encodeURIComponent(branch)}`,
-      undefined,
-      [HttpStatus.NOT_FOUND],
-    );
-    return data !== null;
-  }
-
-  private async ensureSyncBranch(config: GitDestinationRuntimeConfig): Promise<void> {
-    const branch = this.syncBranch(config);
-    if (await this.branchExists(config, branch)) {
-      return;
-    }
-    try {
-      await this.request(config, 'POST', '/repository/branches', {
-        branch,
-        ref: config.branch,
-      });
-    } catch (error) {
-      if (
-        error instanceof GitSyncError &&
-        error.code === 'REMOTE_REJECTED' &&
-        (await this.branchExists(config, branch))
-      ) {
-        return;
-      }
-      throw error;
-    }
-  }
-
-  private async ensureMergeRequest(config: GitDestinationRuntimeConfig): Promise<void> {
-    const branch = this.syncBranch(config);
-    const query = `state=opened&source_branch=${encodeURIComponent(branch)}&target_branch=${encodeURIComponent(config.branch)}`;
-    const existing = (await this.request(config, 'GET', `/merge_requests?${query}`)) as unknown[];
-    if (Array.isArray(existing) && existing.length > 0) {
-      return;
-    }
-    try {
-      await this.request(config, 'POST', '/merge_requests', {
-        source_branch: branch,
-        target_branch: config.branch,
-        title: `Clavis sync for ${config.repositoryName}`,
-        description: 'Automated encrypted secret projection sync from Clavis.',
-      });
-    } catch (error) {
-      if (error instanceof GitSyncError && error.code === 'REMOTE_REJECTED') {
-        const retry = (await this.request(config, 'GET', `/merge_requests?${query}`)) as unknown[];
-        if (Array.isArray(retry) && retry.length > 0) {
-          return;
-        }
-      }
-      throw error;
-    }
-  }
-
-  private async readRef(config: GitDestinationRuntimeConfig): Promise<string> {
-    if (config.syncMode === 'DIRECT_COMMIT') {
-      return config.branch;
-    }
-    const branch = this.syncBranch(config);
-    return (await this.branchExists(config, branch)) ? branch : config.branch;
-  }
-
   async testConnection(config: GitDestinationRuntimeConfig): Promise<GitConnectionTestResult> {
     const data = (await this.request(config, 'GET', '')) as {
       path_with_namespace?: string;
@@ -141,11 +68,10 @@ export class GitLabProvider implements GitSyncProvider {
   }
 
   async readFile(config: GitDestinationRuntimeConfig, path: string): Promise<GitRemoteFile> {
-    const ref = await this.readRef(config);
     const data = await this.request(
       config,
       'GET',
-      `/repository/files/${encodeURIComponent(path)}?ref=${encodeURIComponent(ref)}`,
+      `/repository/files/${encodeURIComponent(path)}?ref=${encodeURIComponent(config.branch)}`,
       undefined,
       [HttpStatus.NOT_FOUND],
     );
@@ -171,15 +97,10 @@ export class GitLabProvider implements GitSyncProvider {
     commitMessage: string,
     existing: GitRemoteFile,
   ): Promise<GitWriteResult> {
-    let branch = config.branch;
-    if (config.syncMode !== 'DIRECT_COMMIT') {
-      await this.ensureSyncBranch(config);
-      branch = this.syncBranch(config);
-    }
     let data: { id?: string } | null;
     try {
       data = (await this.request(config, 'POST', '/repository/commits', {
-        branch,
+        branch: config.branch,
         commit_message: commitMessage,
         actions: [
           {
@@ -194,9 +115,6 @@ export class GitLabProvider implements GitSyncProvider {
     } catch (error) {
       throw this.mapConflict(error);
     }
-    if (config.syncMode !== 'DIRECT_COMMIT') {
-      await this.ensureMergeRequest(config);
-    }
     return { sha: data?.id ?? null };
   }
 
@@ -207,11 +125,6 @@ export class GitLabProvider implements GitSyncProvider {
   ): Promise<GitCommitFilesResult> {
     if (changes.length === 0) {
       return { sha: null };
-    }
-    let branch = config.branch;
-    if (config.syncMode !== 'DIRECT_COMMIT') {
-      await this.ensureSyncBranch(config);
-      branch = this.syncBranch(config);
     }
 
     const actions = [];
@@ -236,15 +149,12 @@ export class GitLabProvider implements GitSyncProvider {
     let data: { id?: string } | null;
     try {
       data = (await this.request(config, 'POST', '/repository/commits', {
-        branch,
+        branch: config.branch,
         commit_message: commitMessage,
         actions,
       })) as { id?: string } | null;
     } catch (error) {
       throw this.mapConflict(error);
-    }
-    if (config.syncMode !== 'DIRECT_COMMIT') {
-      await this.ensureMergeRequest(config);
     }
     return { sha: data?.id ?? null };
   }
@@ -275,14 +185,9 @@ export class GitLabProvider implements GitSyncProvider {
     if (!existing.exists) {
       return;
     }
-    let branch = config.branch;
-    if (config.syncMode !== 'DIRECT_COMMIT') {
-      await this.ensureSyncBranch(config);
-      branch = this.syncBranch(config);
-    }
     try {
       await this.request(config, 'POST', '/repository/commits', {
-        branch,
+        branch: config.branch,
         commit_message: commitMessage,
         actions: [
           {
@@ -294,9 +199,6 @@ export class GitLabProvider implements GitSyncProvider {
       });
     } catch (error) {
       throw this.mapConflict(error);
-    }
-    if (config.syncMode !== 'DIRECT_COMMIT') {
-      await this.ensureMergeRequest(config);
     }
   }
 }

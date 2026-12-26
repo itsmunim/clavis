@@ -72,3 +72,9 @@ export interface RenderKubernetesSecretResult {
   manifest: Record<string, unknown>;
   yaml?: string;
 }
+
+export interface RenderSecretGroupResult {
+  format: 'json' | 'yaml';
+  body: unknown;
+  yaml?: string;
+}

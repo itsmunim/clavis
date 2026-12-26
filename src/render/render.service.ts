@@ -10,6 +10,7 @@ import type {
   EncryptedSecretGroupConfig,
   EncryptedTenantConfig,
   RenderKubernetesSecretResult,
+  RenderSecretGroupResult,
   TenantKeyMaterialStore,
 } from '../types/index.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
@@ -34,6 +35,7 @@ import {
   parseTenantConfig,
 } from './config-documents.js';
 import { RenderKubernetesSecretDto } from './dto/render-kubernetes-secret.dto.js';
+import { RenderSecretGroupDto } from './dto/render-secret-group.dto.js';
 
 @Injectable()
 export class RenderService {
@@ -104,6 +106,92 @@ export class RenderService {
       return { format, manifest: rendered.manifest, yaml: rendered.yaml };
     }
     return { format, manifest: rendered.manifest };
+  }
+
+  async renderSecretGroup(
+    dto: RenderSecretGroupDto,
+    principal: AuthPrincipal,
+  ): Promise<RenderSecretGroupResult> {
+    const tenant = parseTenantConfig(dto.tenant);
+    const secretGroup = parseSecretGroupConfig(dto.secretGroup);
+
+    this.access.assertAccess(principal, tenant.metadata.id);
+
+    if (tenant.metadata.status !== 'ACTIVE') {
+      throw new ConflictException('Tenant is not active');
+    }
+    if (secretGroup.metadata.status !== 'ACTIVE') {
+      throw new ConflictException('Secret group is not active');
+    }
+    if (secretGroup.metadata.tenantId !== tenant.metadata.id) {
+      throw new BadRequestException('Secret group does not belong to tenant');
+    }
+
+    const plaintext = await this.decrypt(tenant, secretGroup);
+    const data = validateSecretData(plaintext);
+    const format = dto.format ?? 'json';
+    const plaintextResponse = {
+      tenantId: tenant.metadata.id,
+      secretGroupId: secretGroup.metadata.secretGroupId,
+      name: secretGroup.metadata.name,
+      payloadVersion: secretGroup.metadata.payloadVersion,
+      revision: secretGroup.metadata.revision,
+      data,
+    };
+
+    if (dto.outputTemplate === undefined) {
+      if (format === 'yaml') {
+        return { format, body: plaintextResponse, yaml: stringifyYaml(plaintextResponse) };
+      }
+      return { format, body: plaintextResponse };
+    }
+
+    const rendered = this.renderTemplateObject({
+      template: dto.outputTemplate,
+      format,
+      context: {
+        apiVersion: secretGroup.apiVersion,
+        kind: secretGroup.kind,
+        tenantId: tenant.metadata.id,
+        secretGroupId: secretGroup.metadata.secretGroupId,
+        name: secretGroup.metadata.name,
+        payloadVersion: secretGroup.metadata.payloadVersion,
+        revision: secretGroup.metadata.revision,
+        data,
+        plaintext: data,
+        tenant: tenant.metadata,
+        secretGroup: secretGroup.metadata,
+      },
+    });
+    if (format === 'yaml') {
+      return { format, body: rendered.object, yaml: rendered.yaml };
+    }
+    return { format, body: rendered.object };
+  }
+
+  private renderTemplateObject(input: {
+    template: string;
+    format: 'json' | 'yaml';
+    context: Record<string, unknown>;
+  }): { object: Record<string, unknown>; yaml?: string } {
+    try {
+      const rendered = renderTemplate(input.template, input.context);
+      const parsed =
+        input.format === 'json' ? JSON.parse(rendered) : parseYaml(rendered);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new GitSyncError(
+          'INVALID_RENDERED_OUTPUT',
+          'Rendered template output must be an object',
+        );
+      }
+      const object = parsed as Record<string, unknown>;
+      return input.format === 'yaml' ? { object, yaml: rendered } : { object };
+    } catch (error) {
+      if (error instanceof GitSyncError) {
+        throw new BadRequestException(`${error.code}: ${error.message}`);
+      }
+      throw new BadRequestException('Rendered template output is invalid');
+    }
   }
 
   private async decrypt(

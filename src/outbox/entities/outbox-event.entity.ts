@@ -7,7 +7,7 @@ import {
   PrimaryGeneratedColumn,
 } from 'typeorm';
 import type { OutboxStatus } from '../../types/index.js';
-import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
+import { GitDestinationEntity } from '../../git-destinations/entities/git-destination.entity.js';
 
 @Entity({ name: 'outbox_events' })
 @Index('outbox_events_status_available_idx', [
@@ -21,6 +21,7 @@ import { TenantEntity } from '../../tenants/entities/tenant.entity.js';
   'createdAt',
 ])
 @Index('outbox_events_depends_on_event_idx', ['dependsOnEventId'])
+@Index('outbox_events_destination_status_idx', ['destinationId', 'status'])
 @Check(
   'outbox_events_status_check',
   "status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'DEAD')",
@@ -36,12 +37,15 @@ export class OutboxEventEntity {
   @Column({ type: 'uuid', name: 'aggregate_id' })
   aggregateId!: string;
 
-  @ForeignKey(() => TenantEntity, 'id', {
-    name: 'outbox_events_tenant_id_fkey',
-    onDelete: 'RESTRICT',
-  })
   @Column({ type: 'uuid', name: 'tenant_id' })
   tenantId!: string;
+
+  @ForeignKey(() => GitDestinationEntity, 'id', {
+    name: 'outbox_events_destination_id_fkey',
+    onDelete: 'CASCADE',
+  })
+  @Column({ type: 'uuid', name: 'destination_id' })
+  destinationId!: string;
 
   @Column({ type: 'text', name: 'event_type' })
   eventType!: string;

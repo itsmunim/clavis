@@ -153,7 +153,7 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
       [item.secret_group_id, item.tenant_id],
     )) as RotationGroupRow[];
     const group = rows[0];
-    if (!group || (group.status !== 'ACTIVE' && group.status !== 'DELETED')) {
+    if (!group || group.status !== 'ACTIVE') {
       await this.finishItem(item.id, 'SKIPPED', 'group_not_active');
       return;
     }
@@ -187,7 +187,7 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
             WHERE id = $1
               AND tenant_id = $2
               AND row_version = $7
-              AND status IN ('ACTIVE', 'DELETED')
+              AND status = 'ACTIVE'
             RETURNING id`,
           [
             item.secret_group_id,
@@ -204,24 +204,22 @@ export class RotationWorkerService implements OnModuleInit, OnModuleDestroy {
           throw new ConcurrencyConflictError('Secret group changed during rewrap');
         }
 
-        if (group.status === 'ACTIVE') {
-          await this.outbox.enqueue(manager, {
-            aggregateType: 'secret_group',
-            aggregateId: item.secret_group_id,
-            tenantId: item.tenant_id,
-            eventType: 'SECRET_GROUP_UPDATED',
-            dependsOnEventId: job.tenant_projection_event_id,
-            payload: {
-              secretGroupId: item.secret_group_id,
-              revision: Number(group.revision),
-              payloadVersion: Number(group.payload_version),
-              change: 'rewrap',
-              jobId: job.id,
-              fromKekVersion: Number(group.kek_version),
-              toKekVersion: targetKekVersion,
-            },
-          });
-        }
+        await this.outbox.enqueue(manager, {
+          aggregateType: 'secret_group',
+          aggregateId: item.secret_group_id,
+          tenantId: item.tenant_id,
+          eventType: 'SECRET_GROUP_UPDATED',
+          dependsOnEventId: job.tenant_projection_event_id,
+          payload: {
+            secretGroupId: item.secret_group_id,
+            revision: Number(group.revision),
+            payloadVersion: Number(group.payload_version),
+            change: 'rewrap',
+            jobId: job.id,
+            fromKekVersion: Number(group.kek_version),
+            toKekVersion: targetKekVersion,
+          },
+        });
 
         await this.audit.record(
           {

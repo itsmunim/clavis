@@ -9,14 +9,19 @@
 
 # Clavis
 
-**Clavis** (Latin for “key”) is a lightweight, multi-tenant secret manager designed primarily for Kubernetes, but flexible enough to be used independently in any environment.
+**Clavis** (Latin for “key”) is a lightweight, multi-tenant secret manager. It keeps secrets encrypted in a central store and delivers them as rendered configuration wherever workloads run — Kubernetes clusters, VMs, CI pipelines, or plain processes.
 
-It gives applications and teams one place to manage secrets and supports two delivery paths:
+Clavis separates where secrets are managed from where they are decrypted and delivered. Secrets are managed once in the central, encrypted store; each delivery model decides where decryption happens:
 
-- **Direct delivery:** store secrets in PostgreSQL and render them over the API.
-- **GitOps delivery:** project encrypted secret documents into Git, then decrypt and render them at deployment time. The GitOps flow can use Clavis in render-only mode, which is lightweight and does not need database access.
+| Delivery model | Where decryption happens | Status |
+| --- | --- | --- |
+| **Cluster GitOps** | Encrypted documents are projected to Git; a render-only Clavis instance in the target environment decrypts and renders them before apply. | Available |
+| **Build-time injection** | Encrypted documents are projected to the application repository; a CI job renders them into the deployment bundle. | Building blocks available (render-only container and reverse-render endpoint); no packaged CI example yet |
+| **Runtime API** | The application authenticates to the central API, which decrypts and returns rendered configuration on demand. | API available; no turnkey sidecar or init container yet |
 
 Clavis is straightforward to operate: PostgreSQL is the source of truth, secret values are encrypted before storage, and the API service and background workers can run together or scale independently.
+
+For a step-by-step setup guide, see [docs/setup-journey.md](docs/setup-journey.md). For production deployment guidance, see [docs/operations/production-readiness.md](docs/operations/production-readiness.md).
 
 ## Motivation: Centralised secret management, Git-driven delivery, and built-in key rotation
 
@@ -26,15 +31,15 @@ Clavis takes a different approach: it separates where secrets are managed from w
 
 Teams manage secrets in a central, encrypted management plane. Encrypted projections can then be synchronised to one or more Git destinations. At each destination, a lightweight Clavis instance runs in render-only mode, decrypts the required secrets, and renders them in the format the environment expects.
 
-Applications can also connect securely to the central service to fetch encrypted secrets and render them at runtime with a render-only Clavis instance, although a GitOps delivery layer is recommended.
+Applications that cannot wait for a Git round-trip can call the central API directly: the hub decrypts and returns rendered configuration over an authenticated, scoped API. A GitOps delivery layer remains the recommended default because it keeps an auditable, encrypted trail in Git.
 
-### A hub-and-spoke architecture with GitOps delivery
+### A hub-and-spoke architecture
 
 Core Clavis acts as a central management hub connected to multiple delivery destinations (Git repositories).
 
 The central Clavis instance owns the source of truth. Teams manage secrets through its API, organise them into tenants and secret groups, and control which destinations receive them.
 
-Encrypted projections are synchronised to Git repositories. Each destination can have its own repository, deployment pipeline, and render-only Clavis instance.
+Encrypted projections are synchronised to Git repositories. Each destination can have its own repository, deployment pipeline, and render-only Clavis instance. This is the cluster GitOps delivery model; the build-time injection model reuses the same hub and projections but renders in the application pipeline instead.
 
 The destination instance does not need PostgreSQL or access to the central database. It only needs the encrypted projection and the cryptographic material required to decrypt it, which keeps the delivery side lightweight.
 
@@ -86,7 +91,7 @@ This architecture provides:
 
 One central Clavis instance can serve many environments without requiring each environment to operate a full secret management service.
 
-### Encryption key rotation without rewriting Git history
+### Encryption key rotation without re-encrypting secret payloads
 
 Key rotation is a common operational challenge with file-based secret encryption.
 
@@ -105,7 +110,7 @@ The rotation flow is:
 3. The updated encrypted projections are synchronised to their configured Git destinations.
 4. Destination renderers receive the updated documents and continue rendering secrets with the appropriate decryption material.
 
-Clavis handles this Git synchronisation itself, so teams do not need to build and maintain a separate process.
+Clavis handles this Git synchronisation itself, so teams do not need to build and maintain a separate process. Rotation still produces new projection commits — the wrapped keys change — but the encrypted payloads themselves are never decrypted and re-encrypted.
 
 Keys are rotated centrally while destinations continue using Git-driven delivery. This is especially useful when secrets are distributed across multiple repositories, clusters, and environments, where manually locating and re-encrypting every copy is error-prone.
 
@@ -137,7 +142,7 @@ The GitOps controller does not need to understand Clavis encryption. A preceding
 
 This preserves GitOps declarative delivery while keeping secret management, encryption, and key rotation in Clavis.
 
-Alternatively, the Clavis render-only container can run as a service in the cluster. An Argo CD plugin can call it during sync to turn a committed encrypted document into a decrypted Kubernetes Secret manifest.
+Alternatively, the Clavis render-only container can run as a service in the cluster. You can wire it into Argo CD through a plugin or pre-sync hook that you implement and host; Clavis does not ship an Argo CD plugin.
 
 ### How Clavis compares
 
@@ -169,9 +174,9 @@ Clavis provides central secret management, encrypted distribution, and GitOps-fr
 
 PostgreSQL is the authoritative store. Clavis encrypts secret values before writing them to the database.
 
-There are two delivery paths:
+There are two concrete delivery flows. They map onto the delivery models above: the runtime API flow is the **Runtime API** model, and the GitOps flow serves both the **Cluster GitOps** and **Build-time injection** models depending on where the render step runs.
 
-### 1. Direct delivery
+### 1. Runtime API delivery
 
 Use the API to create or update a secret group. When a workload needs the values, Clavis reads and decrypts the group and returns a Kubernetes Secret manifest.
 
@@ -206,6 +211,8 @@ flowchart LR
 
 > **Important:** Argo CD and Flux can sync Kubernetes manifests, but they do not decrypt Clavis documents. A CI job, Kubernetes Job, or operator must call Clavis to render the manifest before applying it.
 
+The same GitOps flow also serves build-time injection: when the render step runs in the application repository's CI pipeline, the rendered configuration is packaged into the deployment bundle instead of being applied as cluster manifests.
+
 ## Encryption model
 
 Clavis uses envelope encryption:
@@ -214,7 +221,7 @@ Clavis uses envelope encryption:
 2. Each tenant KEK protects the data-encryption keys (DEKs) for that tenant's secret groups.
 3. Each DEK encrypts its secret-group payload using AES-256-GCM.
 
-The platform root key is supplied through `PLATFORM_ROOT_KEY_FILE`. It can be managed as a key file or backed by a KMS-based key integration.
+The platform root key is supplied through `PLATFORM_ROOT_KEY_FILE` as a key file. KMS-backed key providers are not available yet; store the key file using your platform's secret-management mechanism and mount it at runtime.
 
 Git projections contain encrypted payloads and wrapped keys. They do not contain plaintext secret values, unwrapped DEKs, or unwrapped KEKs.
 
@@ -244,14 +251,14 @@ mkdir clavis-quickstart && cd clavis-quickstart
 
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/secrets:/secrets" \
-  ghcr.io/itsmunim/clavis:latest \
+  ghcr.io/itsmunim/clavis:v0.0.15 \
   node scripts/generate-keys.mjs /secrets
 
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/secrets:/secrets" \
   -e TOKEN_SIGNING_KEY_FILE=/secrets/token-signing-key \
   -e BOOTSTRAP_TOKEN_FILE=/secrets/bootstrap-token \
-  ghcr.io/itsmunim/clavis:latest \
+  ghcr.io/itsmunim/clavis:v0.0.15 \
   node scripts/generate-bootstrap-token.mjs
 ```
 
@@ -280,7 +287,7 @@ docker run --rm --network clavis \
   -e DATABASE_USERNAME=clavis \
   -e DATABASE_PASSWORD=replace-me \
   -e DATABASE_DBNAME=clavis \
-  ghcr.io/itsmunim/clavis:latest \
+  ghcr.io/itsmunim/clavis:v0.0.15 \
   node dist/database/migrate.js up
 ```
 
@@ -298,7 +305,7 @@ docker run -d --name clavis --network clavis -p 3000:3000 \
   -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
   -e TOKEN_SIGNING_KEY_FILE=/run/secrets/token-signing-key \
   -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
-  ghcr.io/itsmunim/clavis:latest
+  ghcr.io/itsmunim/clavis:v0.0.15
 
 curl -fsS http://localhost:3000/health/ready
 ```
@@ -380,12 +387,12 @@ docker network rm clavis
 To use GitOps delivery:
 
 1. Create a Git destination with `POST /api/v1/git-destinations`.
-2. Provide a Git provider credential and configure the destination repository and branch. Destinations are unique per provider, repository, and branch, so the same repository can be used on multiple branches.
+2. Provide a Git provider credential and configure the destination repository and branch. Destinations are unique per provider, repository, and branch, so the same repository can be used on multiple branches. Clavis commits directly to the configured branch: the credential and branch protection rules must allow direct commits/pushes from Clavis (pull-request/merge-request sync workflows are not supported).
 3. Link a tenant to the destination using `gitDestinationId`.
 4. Configure the tenant and secret groups with their desired projection paths and file formats.
 5. Test the destination, then trigger a sync or let the outbox worker process changes.
-6. In your deployment pipeline, fetch the committed encrypted documents and call `POST /api/v1/render/kubernetes-secret`.
-7. Apply the returned manifest to the target cluster.
+6. In your deployment pipeline, fetch the committed encrypted documents and call `POST /api/v1/render/kubernetes-secret` (or `POST /api/v1/render/secret-group` for non-Kubernetes configuration).
+7. Apply the returned manifest or rendered output to the target environment.
 
 The default projection layout is:
 
@@ -401,9 +408,10 @@ The tenant document contains the wrapped tenant key versions needed to decrypt i
 For GitOps workloads, run a separate Clavis instance with `RUNTIME_PROFILE=decrypt-only`. This profile:
 
 - Does not connect to PostgreSQL.
-- Exposes the reverse-render endpoint, health checks, metrics, and Swagger.
+- Exposes `POST /api/v1/render/kubernetes-secret` and `POST /api/v1/render/secret-group`, health checks, metrics, and Swagger.
 - Verifies tokens using the public signing key.
 - Decrypts committed Clavis documents using the platform root key.
+- Can return either a Kubernetes Secret manifest or a templated/plaintext secret group for VMs, containers, and other non-Kubernetes targets.
 
 Example:
 
@@ -415,6 +423,8 @@ TOKEN_PUBLIC_KEY_FILE=/run/secrets/token-public-key
 ```
 
 The renderer still needs the platform root key because it must unwrap tenant keys and decrypt secret-group payloads. It does not need the database or token-signing private key.
+
+**Decrypt-only limitations.** The renderer is stateless and has no database lookup. It validates the signed documents and their embedded status only. Removing a tenant or secret-group document from the Git branch is what prevents a new fetch/render; previously fetched documents, cached copies, and Git history remain decryptable with the platform root key until you rotate it. During a network partition or Git destination outage, or while sync/deletion events are pending, the Git projection can be stale and decrypt-only may serve outdated documents. If a deployment needs immediate revocation or strictly current state, call the database-backed API directly (for example `GET .../plaintext` or `POST .../kubernetes-secret`); those routes verify tenant and secret-group existence on every request and return 404 after deletion. Decrypt-only renders are not audited and JWT revocation is limited to token expiry. See [Production readiness](docs/operations/production-readiness.md#decrypt-only-limitations).
 
 ## Authentication
 
@@ -470,7 +480,9 @@ curl -fsS "$BASE_URL/api/v1/oauth/token" \
 
 Client grants define the scopes and tenants the client can access. Use `tenants: ["*"]` only when the client is intentionally allowed to access every tenant. Otherwise, provide an explicit list of tenant UUIDs.
 
-The `secret-group:read-plaintext` scope is privileged: it permits plaintext reads and Kubernetes Secret rendering. Keep client scopes narrow and access tokens short-lived.
+The `secret-group:read-plaintext` scope is privileged: it permits full plaintext reads and Kubernetes Secret rendering. Single-key access uses the narrower `secret-group:key:read` and `secret-group:key:write` scopes instead. Keep client scopes narrow and access tokens short-lived.
+
+Deleting a tenant requires `tenant:delete` and `?confirm=<tenant-name>`; it is irreversible and purges all tenant data (see [Deleting tenants and secret groups](#deleting-tenants-and-secret-groups)).
 
 ## API overview
 
@@ -478,8 +490,8 @@ All application routes are under `/api/v1`. The full request and response schema
 
 | Area | Main operations |
 | --- | --- |
-| Tenants | Create, read, and update tenants |
-| Secret groups | Create, list, read, update, delete, and render secret groups |
+| Tenants | Create, read, update, and permanently delete tenants |
+| Secret groups | Create, list, read, update, read/set/delete individual keys, permanently delete, and render secret groups |
 | Rendering | Render a database-backed secret group or reverse-render encrypted Git documents |
 | Keys | Rotate tenant keys, list key versions, rewrap secret-group keys, and retire old keys |
 | Git destinations | Configure repositories, test connections, preview changes, sync, and inspect sync status |
@@ -490,12 +502,17 @@ All application routes are under `/api/v1`. The full request and response schema
 Useful endpoints:
 
 ```text
-POST /api/v1/tenants
-POST /api/v1/tenants/:tenantId/secret-groups
-GET  /api/v1/tenants/:tenantId/secret-groups
-GET  /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/plaintext
-POST /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/kubernetes-secret
-POST /api/v1/render/kubernetes-secret
+POST   /api/v1/tenants
+DELETE /api/v1/tenants/:tenantId?confirm=<tenant-name>
+POST   /api/v1/tenants/:tenantId/secret-groups
+GET    /api/v1/tenants/:tenantId/secret-groups
+GET    /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/plaintext
+GET    /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/keys/:key
+PUT    /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/keys/:key
+DELETE /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/keys/:key
+POST   /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/kubernetes-secret
+POST   /api/v1/render/kubernetes-secret
+POST   /api/v1/render/secret-group
 
 POST /api/v1/tenants/:tenantId/keys/rotate
 POST /api/v1/tenants/:tenantId/rewrap
@@ -508,11 +525,27 @@ POST /api/v1/clients
 POST /api/v1/oauth/token
 ```
 
+### Deleting tenants and secret groups
+
+Deletion is permanent and irreversible. Deleting a secret group removes its encrypted payload from PostgreSQL and removes its document from the linked Git destination. Deleting a tenant (`DELETE /api/v1/tenants/:tenantId?confirm=<exact tenant name>`, scope `tenant:delete`) permanently deletes the tenant, cascades every secret group, deletes all tenant key versions and rotation jobs, removes the tenant document from the linked Git destination before the database commit, and queues durable per-group deletion jobs for the remaining Git documents. Audit records are retained.
+
+> **Irreversible action:** Deleting a tenant removes all secret groups, encryption keys, encrypted values, and Git-projected files. It cannot be undone or recovered. Audit records are kept. Confirm by passing the exact tenant name in `confirm`. Repeat deletes return 404. Removal from the current Git branch does not rewrite Git history, forks, clones, or caches; rotate the platform root key if previously fetched ciphertext must be made undecryptable.
+
+### Individual secret keys
+
+The single-key endpoints require `secret-group:key:read` (GET) or `secret-group:key:write` (PUT/DELETE) and accept URL-safe key names matching `[-._a-zA-Z0-9]+` (max 253 characters, not `.` or `..`).
+
+- `GET .../keys/:key` returns `{ key, value, payloadVersion, revision, rowVersion }` with `Cache-Control: no-store`. The read is audited.
+- `PUT .../keys/:key` with `{ "value": "..." }` upserts one key, re-encrypts the payload, and queues a Git projection update. It returns `{ key, revision, rowVersion }`.
+- `DELETE .../keys/:key` removes one key and returns 204.
+
+Single-key writes serialize on the secret-group row, so concurrent key updates are safe. Whole-payload `PUT` and metadata `PATCH` continue to use `If-Match: <rowVersion>` optimistic concurrency; if they race with a key write they receive 412 and must refresh.
+
 ### Templates
 
 Clavis supports reusable Handlebars templates for customizing rendered JSON or YAML output. Register each template with `format: "json"` or `format: "yaml"`; the format is immutable and deterministically selects the parser used for both template content validation and rendered output (there is no JSON/YAML fallback). Content and rendered output must parse as an object in the declared format. For Git projections the tenant/group `syncFileExtension` must match the template format.
 
-Canonical Clavis document kinds (`EncryptedTenant`, `EncryptedSecretGroup`, `EncryptedSecretGroupTombstone`) keep strict field validation; any other kind is accepted as a custom output document. The Git projection template context includes the usual fields plus `tenantDocument` (tenant projections) and `secretGroupDocument` (secret-group projections); use the `json` helper to embed a canonical document verbatim, for example:
+Canonical Clavis document kinds (`EncryptedTenant`, `EncryptedSecretGroup`) keep strict field validation; any other kind is accepted as a custom output document. The Git projection template context includes the usual fields plus `tenantDocument` (tenant projections) and `secretGroupDocument` (secret-group projections); use the `json` helper to embed a canonical document verbatim, for example:
 
 ```yaml
 apiVersion: example.io/v1
@@ -588,10 +621,12 @@ Use both. Restrict network access to the API, keep worker instances off public i
 Container images are published to GitHub Container Registry:
 
 ```sh
-docker pull ghcr.io/itsmunim/clavis:latest
+docker pull ghcr.io/itsmunim/clavis:v0.0.15
 ```
 
 Releases are created through **Actions → CI → Run workflow** in this repository. Select the semantic-version increment (`patch`, `minor`, or `major`).
+
+The release workflow also pins every documented image reference to the released tag (for example `ghcr.io/itsmunim/clavis:v0.0.15`) and syncs `package.json`, committing the result with `[skip ci]` before tagging. For production, always pull an explicit version tag rather than `latest`.
 
 ## Local development
 
@@ -639,12 +674,15 @@ Common commands:
 - Keep the platform root key, signing keys, and Git credential key outside source control and container images.
 - Use TLS for all network traffic and restrict access to Clavis.
 - Grant each API client only the scopes and tenant access it needs.
-- Treat `secret-group:read-plaintext` as highly privileged.
-- Plaintext and token responses are sent with no-cache headers; plaintext reads are audited.
+- Treat `secret-group:read-plaintext` as highly privileged. Grant `secret-group:key:read` and `secret-group:key:write` only to clients that need individual-key access; `tenant:delete` is destructive.
+- Plaintext and token responses are sent with no-cache headers; plaintext reads (including single-key reads) are audited.
+- Secret-group and tenant deletion is hard delete and irreversible; audit records are retained, but database backups/point-in-time recovery and Git history keep older encrypted copies until they expire. Rotate the platform root key if complete cryptographic revocation is required.
+- Decrypt-only instances cannot verify tenant existence or current state; during partition or pending sync they may render stale documents. Use the database-backed API directly when immediate revocation or freshness is required.
 - API client secrets are shown once and stored by Clavis as scrypt hashes.
 - Bootstrap tokens carry only the `client:manage` scope, no tenant access, and expire after one hour by default (`BOOTSTRAP_TOKEN_TTL_HOURS`).
 - Git credentials are encrypted with a separate key and are never returned by the API.
 - Deleting a Git projection does not erase older encrypted copies from Git history, forks, clones, or caches.
+- Legitimate tenants/secret groups can be suspended for temporary pause (reversible) or permanently deleted (irreversible).
 
 ## Current security checks
 

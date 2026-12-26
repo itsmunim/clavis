@@ -1,9 +1,5 @@
 export type GitProviderName = 'GITHUB' | 'GITLAB';
 
-export type GitSyncMode = 'DIRECT_COMMIT' | 'PULL_REQUEST' | 'MERGE_REQUEST';
-
-export type GitDeletionPolicy = 'DELETE' | 'TOMBSTONE';
-
 export type GitDestinationStatus = 'ACTIVE' | 'PAUSED' | 'ERROR';
 
 export type GitFileExtension = 'json' | 'yaml';
@@ -24,8 +20,6 @@ export interface GitDestinationResponse {
   apiBaseUrl: string | null;
   branch: string;
   basePath: string;
-  syncMode: GitSyncMode;
-  deletionPolicy: GitDeletionPolicy;
   status: GitDestinationStatus;
   lastErrorCode: string | null;
   lastCommitSha: string | null;
