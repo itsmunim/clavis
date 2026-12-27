@@ -122,6 +122,7 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
     tenantId: string;
     kekVersion: number;
     plaintextDek: Buffer;
+    manager?: import('typeorm').EntityManager;
   }): Promise<WrappedDataKey> {
     assertTenantId(input.tenantId);
     assertPositiveVersion(input.kekVersion);
@@ -129,7 +130,12 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
       throw new KeyProviderError('INVALID_INPUT', 'DEK must be 32 bytes');
     }
 
-    const kek = await this.loadKek(input.tenantId, input.kekVersion, ['ACTIVE']);
+    const kek = await this.loadKek(
+      input.tenantId,
+      input.kekVersion,
+      ['ACTIVE'],
+      input.manager,
+    );
     try {
       const wrappedDek = sealKey(
         kek,
@@ -151,6 +157,7 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
     tenantId: string;
     kekVersion: number;
     wrappedDek: Buffer;
+    manager?: import('typeorm').EntityManager;
   }): Promise<Buffer> {
     assertTenantId(input.tenantId);
     assertPositiveVersion(input.kekVersion);
@@ -158,10 +165,12 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
       throw new KeyProviderError('KEY_MATERIAL_INVALID', 'Wrapped DEK is missing');
     }
 
-    const kek = await this.loadKek(input.tenantId, input.kekVersion, [
-      'ACTIVE',
-      'DECRYPT_ONLY',
-    ]);
+    const kek = await this.loadKek(
+      input.tenantId,
+      input.kekVersion,
+      ['ACTIVE', 'DECRYPT_ONLY'],
+      input.manager,
+    );
     try {
       const dek = openSealedKey(
         kek,
@@ -183,17 +192,20 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
     fromKekVersion: number;
     toKekVersion: number;
     wrappedDek: Buffer;
+    manager?: import('typeorm').EntityManager;
   }): Promise<WrappedDataKey> {
     const dek = await this.unwrapDataKey({
       tenantId: input.tenantId,
       kekVersion: input.fromKekVersion,
       wrappedDek: input.wrappedDek,
+      manager: input.manager,
     });
     try {
       return await this.wrapDataKey({
         tenantId: input.tenantId,
         kekVersion: input.toKekVersion,
         plaintextDek: dek,
+        manager: input.manager,
       });
     } finally {
       dek.fill(0);
@@ -213,8 +225,9 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
     tenantId: string,
     version: number,
     allowedStatuses: KeyVersionStatus[],
+    manager?: import('typeorm').EntityManager,
   ): Promise<Buffer> {
-    const record = await this.store.getTenantKeyMaterial({ tenantId, version });
+    const record = await this.store.getTenantKeyMaterial({ tenantId, version, manager });
     if (!record) {
       throw new KeyProviderError('KEY_NOT_FOUND', 'Tenant key version was not found');
     }

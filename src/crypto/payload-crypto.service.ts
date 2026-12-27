@@ -76,6 +76,7 @@ export class PayloadCryptoService {
         tenantId: input.tenantId,
         kekVersion: input.kekVersion,
         plaintextDek: dek,
+        manager: input.manager,
       });
 
       return {
@@ -117,6 +118,7 @@ export class PayloadCryptoService {
         tenantId: input.tenantId,
         kekVersion: envelope.kekVersion,
         wrappedDek: envelope.wrappedDek,
+        manager: input.manager,
       });
       if (!Buffer.isBuffer(dek) || dek.length !== DEK_BYTES) {
         throw new CryptoError('INVALID_KEY_MATERIAL', 'Unwrapped DEK has an invalid size');

@@ -576,7 +576,7 @@ Clavis is distributed as one container image with three runtime roles:
 
 For a production deployment, run one or more API instances and one or more worker instances against the same PostgreSQL database.
 
-Workers coordinate through PostgreSQL. They safely claim work from the outbox, and destination-level locking prevents concurrent workers from writing conflicting updates to the same repository destination. Changes for one destination are batched within a configurable window (`GIT_SYNC_BATCH_WINDOW_SECONDS`, minimum 30 seconds, default 30) and committed together in a single Git commit to avoid provider throttling. The outbox coalesces rapid changes to the same secret group or tenant so bursts collapse into one projection.
+Workers coordinate through PostgreSQL. They safely claim work from the outbox one destination batch at a time so multiple workers can share the queue, and destination-level locking prevents concurrent workers from writing conflicting updates to the same repository destination. Changes for one destination are batched within a configurable window (`GIT_SYNC_BATCH_WINDOW_SECONDS`, minimum 30 seconds, default 30) and committed together in a single Git commit to avoid provider throttling. The outbox coalesces rapid changes to the same secret group or tenant so bursts collapse into one projection. Within a batch, remote file reads use bounded concurrency (`WORKER_CONCURRENCY`, default 10), and Git provider rate-limit responses are retried per request while honoring `Retry-After` / rate-limit reset headers.
 
 Git sync requires a configured `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE`, a working Git destination, and a tenant linked to that destination. Key rewrap jobs do not depend on Git destinations.
 
@@ -601,6 +601,7 @@ Clavis accepts either `DATABASE_URL` or the individual PostgreSQL settings. `DAT
 | `PORT` | No | HTTP port; default `3000` |
 | `CLIENT_ACCESS_TOKEN_TTL_SECONDS` | No | Access-token lifetime; default `900` seconds |
 | `DATABASE_SSL` | No | Enable TLS for the PostgreSQL connection; default `false` |
+| `WORKER_CONCURRENCY` | No | Maximum concurrent Git provider file operations per sync batch; default `10` |
 | `LOG_LEVEL` | No | Logging level; default `info` |
 
 See `.env.example` for additional tuning options, including database pool sizing, rate limiting, and worker polling.

@@ -112,8 +112,12 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     const result: GitSyncProcessResult = { processed: 0, completed: 0, failed: 0 };
     try {
       await this.ensureBatches();
-      const batches = await this.claimBatches();
-      for (const batch of batches) {
+      const maxBatches = Math.max(1, this.config.outboxBatchSize);
+      for (let index = 0; index < maxBatches; index += 1) {
+        const batch = await this.claimBatch();
+        if (!batch) {
+          break;
+        }
         const outcome = await this.processBatch(batch);
         result.processed += outcome.processed;
         result.completed += outcome.completed;
@@ -148,28 +152,28 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private async claimBatches(): Promise<GitDestinationBatchRow[]> {
+  private async claimBatch(): Promise<GitDestinationBatchRow | null> {
     const claimed = await this.dataSource.query(
-      `WITH next_batches AS (
+      `WITH next_batch AS (
          SELECT b.destination_id
            FROM git_destination_batches b
           WHERE (b.status = 'PENDING' AND b.flush_at <= now())
              OR (b.status = 'FLUSHING' AND b.locked_until < now())
           ORDER BY b.flush_at ASC, b.destination_id ASC
-          LIMIT $1
+          LIMIT 1
           FOR UPDATE SKIP LOCKED
        )
        UPDATE git_destination_batches b
           SET status = 'FLUSHING',
-              locked_by = $2,
-              locked_until = now() + make_interval(secs => $3::int),
+              locked_by = $1,
+              locked_until = now() + make_interval(secs => $2::int),
               claim_token = gen_random_uuid()
-        FROM next_batches
-       WHERE b.destination_id = next_batches.destination_id
+        FROM next_batch
+       WHERE b.destination_id = next_batch.destination_id
        RETURNING b.destination_id, b.flush_at, b.status, b.locked_by, b.locked_until, b.claim_token`,
-      [this.config.outboxBatchSize, this.workerId, this.batchLeaseSeconds],
+      [this.workerId, this.batchLeaseSeconds],
     );
-    return updateReturningRows<GitDestinationBatchRow>(claimed);
+    return updateReturningRows<GitDestinationBatchRow>(claimed)[0] ?? null;
   }
 
   private async processBatch(batch: GitDestinationBatchRow): Promise<GitBatchOutcome> {
@@ -638,7 +642,13 @@ export class GitSyncWorkerService implements OnModuleInit, OnModuleDestroy {
       changes.length === 1
         ? `chore(clavis): sync ${changes[0]!.path}`
         : `chore(clavis): batch sync ${changes.length} documents`;
-    return commitChangesWithRetry({ provider, config, changes: fileChanges, commitMessage });
+    return commitChangesWithRetry({
+      provider,
+      config,
+      changes: fileChanges,
+      commitMessage,
+      concurrency: this.config.workerConcurrency,
+    });
   }
 
   private async updatePublishedPaths(

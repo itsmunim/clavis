@@ -139,6 +139,7 @@ export class SecretGroupsService {
             payloadVersion: 1,
             kekVersion: activeKekVersion,
             payload: data,
+            manager,
           });
 
           const now = new Date();
@@ -778,6 +779,7 @@ export class SecretGroupsService {
             secretGroupId,
             payloadVersion: group.payloadVersion,
             encryptedPayload: this.toEncryptedPayload(group),
+            manager,
           }),
         );
         if (current[key] === value) {
@@ -792,6 +794,7 @@ export class SecretGroupsService {
           payloadVersion: group.payloadVersion + 1,
           kekVersion: tenantKekVersion,
           payload: nextData,
+          manager,
         });
 
         const nextRevision = group.revision + 1;
@@ -887,6 +890,7 @@ export class SecretGroupsService {
             secretGroupId,
             payloadVersion: group.payloadVersion,
             encryptedPayload: this.toEncryptedPayload(group),
+            manager,
           }),
         );
         if (!(key in current)) {
@@ -906,6 +910,7 @@ export class SecretGroupsService {
           payloadVersion: group.payloadVersion + 1,
           kekVersion: tenantKekVersion,
           payload: nextData,
+          manager,
         });
 
         const nextRevision = group.revision + 1;
@@ -1190,6 +1195,7 @@ export class SecretGroupsService {
     payloadVersion: number;
     kekVersion: number;
     payload: Record<string, string>;
+    manager?: EntityManager;
   }): Promise<EncryptedPayload> {
     try {
       return await this.crypto.encrypt(input);
@@ -1203,6 +1209,7 @@ export class SecretGroupsService {
     secretGroupId: string;
     payloadVersion: number;
     encryptedPayload: EncryptedPayload;
+    manager?: EntityManager;
   }): Promise<Record<string, unknown>> {
     try {
       return await this.crypto.decrypt(input);

@@ -130,7 +130,7 @@ export class GitLabProvider implements GitSyncProvider {
     const actions = [];
     for (const change of changes) {
       if (change.content !== null) {
-        const existing = await this.readFile(config, change.path);
+        const existing = change.existing ?? (await this.readFile(config, change.path));
         actions.push({
           action: existing.exists ? 'update' : 'create',
           file_path: change.path,
@@ -142,6 +142,9 @@ export class GitLabProvider implements GitSyncProvider {
         actions.push({
           action: 'delete',
           file_path: change.path,
+          ...(change.existing?.exists && change.existing.sha
+            ? { last_commit_id: change.existing.sha }
+            : {}),
         });
       }
     }

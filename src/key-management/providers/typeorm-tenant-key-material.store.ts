@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import type { EntityManager } from 'typeorm';
 import type {
   KeyVersionStatus,
   TenantKeyMaterialRecord,
@@ -22,8 +23,12 @@ export class TypeOrmTenantKeyMaterialStore implements TenantKeyMaterialStore {
   async getTenantKeyMaterial(input: {
     tenantId: string;
     version: number;
+    manager?: EntityManager;
   }): Promise<TenantKeyMaterialRecord | null> {
-    const rows: TenantKeyMaterialRow[] = await this.dataSource.query(
+    const query = input.manager
+      ? input.manager.query.bind(input.manager)
+      : this.dataSource.query.bind(this.dataSource);
+    const rows: TenantKeyMaterialRow[] = await query(
       `SELECT provider, provider_key_id, wrapped_key_material, wrapping_algorithm, status
          FROM tenant_key_versions
         WHERE tenant_id = $1 AND version = $2`,

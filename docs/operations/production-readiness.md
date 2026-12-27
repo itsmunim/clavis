@@ -81,7 +81,7 @@ Until a chart ships, a manifest set must include, at minimum:
 ## Capacity and scaling
 
 - The outbox coalesces rapid changes, and per-destination changes within `GIT_SYNC_BATCH_WINDOW_SECONDS` (minimum 30) collapse into one Git commit to avoid provider throttling.
-- Scale workers with `WORKER_CONCURRENCY` and outbox polling (`OUTBOX_POLL_INTERVAL_MS`, `OUTBOX_BATCH_SIZE`) based on backlog metrics.
+- Tune outbox polling (`OUTBOX_POLL_INTERVAL_MS`, `OUTBOX_BATCH_SIZE`) based on backlog metrics. `WORKER_CONCURRENCY` (default 10) bounds concurrent Git provider file operations per sync batch; lower it for strict provider rate limits, higher for large batches with headroom. Git provider 429 responses are retried per request honoring `Retry-After` / rate-limit reset headers.
 - Rate limiting (`RATE_LIMIT_*`) protects the API; tune for your ingress topology so proxies do not double-count.
 - Use `pnpm load:smoke` for a read-path smoke test against a running instance before and after capacity changes.
 

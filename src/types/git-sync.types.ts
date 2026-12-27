@@ -35,6 +35,8 @@ export interface GitFileChange {
   path: string;
   /** File content, or null to delete the file. */
   content: string | null;
+  /** Remote state captured by the pre-write read, to avoid a second read in providers. */
+  existing?: GitRemoteFile;
 }
 
 export interface GitCommitFilesResult {
