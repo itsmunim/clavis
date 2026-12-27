@@ -580,6 +580,8 @@ Workers coordinate through PostgreSQL. They safely claim work from the outbox on
 
 Git sync requires a configured `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE`, a working Git destination, and a tenant linked to that destination. Key rewrap jobs do not depend on Git destinations.
 
+A real-GitLab benchmark (1 API, 2 workers, 4 branches × 100 groups, `WORKER_CONCURRENCY=50`) is documented in [docs/operations/benchmark-2026-12-27-gitlab.md](docs/operations/benchmark-2026-12-27-gitlab.md).
+
 ## Configuration
 
 Clavis accepts either `DATABASE_URL` or the individual PostgreSQL settings. `DATABASE_URL` takes precedence when both are set.
