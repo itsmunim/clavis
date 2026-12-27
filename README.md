@@ -9,6 +9,38 @@
 
 # Clavis
 
+## Table of contents
+
+- [Overview](#overview)
+- [Motivation: Centralised secret management, Git-driven delivery, and built-in key rotation](#motivation-centralised-secret-management-git-driven-delivery-and-built-in-key-rotation)
+  - [A hub-and-spoke architecture](#a-hub-and-spoke-architecture)
+  - [Encryption key rotation without re-encrypting secret payloads](#encryption-key-rotation-without-re-encrypting-secret-payloads)
+  - [GitOps without making Git the secret management system](#gitops-without-making-git-the-secret-management-system)
+  - [How Clavis compares](#how-clavis-compares)
+  - [When Clavis is the right fit](#when-clavis-is-the-right-fit)
+- [Deep dive: How it works](#deep-dive-how-it-works)
+  - [1. Runtime API delivery](#1-runtime-api-delivery)
+  - [2. GitOps delivery](#2-gitops-delivery)
+- [Encryption model](#encryption-model)
+- [Quick start](#quick-start)
+- [GitOps setup](#gitops-setup)
+  - [Database-free reverse renderer](#database-free-reverse-renderer)
+- [Authentication](#authentication)
+- [API overview](#api-overview)
+  - [Deleting tenants and secret groups](#deleting-tenants-and-secret-groups)
+  - [Individual secret keys](#individual-secret-keys)
+  - [Templates](#templates)
+  - [Key rotation](#key-rotation)
+- [Runtime and scaling](#runtime-and-scaling)
+- [Configuration](#configuration)
+- [Deployment and transport security](#deployment-and-transport-security)
+- [Local development](#local-development)
+- [Security notes](#security-notes)
+- [Current security checks](#current-security-checks)
+- [License](#license)
+
+## Overview
+
 **Clavis** (Latin for “key”) is a lightweight, multi-tenant secret manager. It keeps secrets encrypted in a central store and delivers them as rendered configuration wherever workloads run — Kubernetes clusters, VMs, CI pipelines, or plain processes.
 
 Clavis separates where secrets are managed from where they are decrypted and delivered. Secrets are managed once in the central, encrypted store; each delivery model decides where decryption happens:
