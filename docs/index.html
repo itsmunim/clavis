@@ -18,12 +18,91 @@
 
       gtag('config', 'G-NY00GC92QL');
     </script>
-    <title>Clavis — secret management for GitOps and runtime delivery</title>
+    <!-- Primary SEO -->
+    <title>Clavis — open source secret manager for GitOps and runtime delivery</title>
     <meta
       name="description"
-      content="Clavis is a lightweight, multi-tenant secret manager. Secrets stay encrypted in PostgreSQL and are delivered as rendered configuration to Kubernetes clusters, VMs, CI pipelines, and plain processes."
+      content="Clavis is an open source, multi-tenant secret manager. It keeps secrets encrypted in PostgreSQL and delivers rendered config to Kubernetes, VMs, and CI."
     >
-    <link rel="icon" href="docs/assets/logo.svg" type="image/svg+xml">
+    <meta name="author" content="Md Abdul Munim">
+    <meta name="robots" content="index, follow, max-image-preview:large">
+    <link rel="canonical" href="https://itsmunim.github.io/clavis/">
+    <meta name="theme-color" content="#0f766e">
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Clavis">
+    <meta property="og:title" content="Clavis — open source secret manager for GitOps and runtime delivery">
+    <meta
+      property="og:description"
+      content="Secrets stay encrypted in PostgreSQL and are delivered as rendered config to Kubernetes, VMs, and CI — with render-only nodes that need no database access."
+    >
+    <meta property="og:url" content="https://itsmunim.github.io/clavis/">
+    <meta property="og:image" content="https://itsmunim.github.io/clavis/clavis-og.png">
+    <meta property="og:image:secure_url" content="https://itsmunim.github.io/clavis/clavis-og.png">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta
+      property="og:image:alt"
+      content="Clavis — secrets managed in one place, delivered where they run"
+    >
+    <meta property="og:locale" content="en_US">
+
+    <!-- Twitter / X -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Clavis — open source secret manager for GitOps and runtime delivery">
+    <meta
+      name="twitter:description"
+      content="Secrets stay encrypted in PostgreSQL and are delivered as rendered config to Kubernetes, VMs, and CI. Render-only nodes need no database access."
+    >
+    <meta name="twitter:image" content="https://itsmunim.github.io/clavis/clavis-og.png">
+    <meta
+      name="twitter:image:alt"
+      content="Clavis — secrets managed in one place, delivered where they run"
+    >
+
+    <!-- Icons & theme -->
+    <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+
+    <!-- Structured data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Clavis",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, macOS, Docker, Kubernetes",
+        "url": "https://itsmunim.github.io/clavis/",
+        "image": "https://itsmunim.github.io/clavis/clavis-og.png",
+        "description": "Open source, multi-tenant secret manager. Secrets stay encrypted in PostgreSQL and are delivered as rendered configuration to Kubernetes clusters, VMs, CI pipelines, and plain processes.",
+        "license": "https://github.com/itsmunim/clavis/blob/main/LICENSE",
+        "codeRepository": "https://github.com/itsmunim/clavis",
+        "programmingLanguage": "TypeScript",
+        "author": {
+          "@type": "Person",
+          "name": "Md Abdul Munim",
+          "url": "https://github.com/itsmunim"
+        },
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "featureList": [
+          "Central encrypted secret store in PostgreSQL",
+          "Envelope encryption with tenant KEKs and per-group DEKs",
+          "Encrypted Git projections with render-only delivery nodes",
+          "Key rotation without re-encrypting secret payloads",
+          "Kubernetes Secret and template-based secret-group rendering",
+          "Scoped EdDSA JWT API access and audit records"
+        ]
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "Clavis",
+        "url": "https://itsmunim.github.io/clavis/"
+      }
+    </script>
     <style>
       :root {
         --bg: #f6f9f8;
@@ -426,7 +505,7 @@
     <header class="site-header">
       <div class="inner">
         <a class="brand" href="./">
-          <img src="docs/assets/logo.svg" alt="" width="34" height="34">
+          <img src="assets/logo.svg" alt="" width="34" height="34">
           <span>Clavis</span>
         </a>
         <a

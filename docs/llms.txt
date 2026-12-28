@@ -1,0 +1,27 @@
+# Clavis
+
+> Clavis is an open source, multi-tenant secret manager. It keeps secrets encrypted in PostgreSQL and delivers them as rendered configuration to Kubernetes clusters, VMs, CI pipelines, or plain processes.
+
+## Key facts
+- Apache-2.0 licensed; source at https://github.com/itsmunim/clavis
+- Central encrypted store: tenants and secret groups live in PostgreSQL. Envelope encryption uses a platform root key -> tenant KEKs -> per-secret-group DEKs -> AES-256-GCM payloads.
+- Delivery models:
+  - Cluster GitOps: encrypted documents are synced to Git; a render-only Clavis instance in the target environment decrypts and renders them before apply.
+  - Build-time injection: the application repository's CI job renders encrypted documents into the deployment bundle.
+  - Runtime API: the application authenticates to the central API, which decrypts and returns rendered configuration on demand.
+- Render-only instances (`RUNTIME_PROFILE=decrypt-only`) do not connect to PostgreSQL; they need the platform root key and token public key.
+- Key rotation rewraps DEKs under a new tenant KEK; secret payloads do not need to be re-encrypted.
+- Output formats include Kubernetes Secret manifests, plaintext secret groups, and custom JSON/YAML templates.
+- Access uses EdDSA JWTs with explicit scopes and tenant allowlists; plaintext reads and administrative operations are audited.
+- Not a full secrets platform: it does not provide dynamic database credentials, PKI, or leased credentials (use Vault and similar tools for those).
+- Container image: `ghcr.io/itsmunim/clavis`. API and worker roles can be scaled independently.
+
+## Pages
+- [Home](https://itsmunim.github.io/clavis/): overview, why Clavis exists, quick start with Docker Compose or the published image, delivery models, and fit guidance.
+
+## Links
+- Source code and README: https://github.com/itsmunim/clavis
+- Setup journey: https://github.com/itsmunim/clavis/blob/main/docs/setup-journey.md
+- Production readiness: https://github.com/itsmunim/clavis/blob/main/docs/operations/production-readiness.md
+- GitLab sync benchmark: https://github.com/itsmunim/clavis/blob/main/docs/operations/benchmark-2026-12-27-gitlab.md
+- Issue tracker: https://github.com/itsmunim/clavis/issues
