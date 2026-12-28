@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Clavis — secret management for GitOps and runtime delivery</title>
+    <meta
+      name="description"
+      content="Clavis is a lightweight, multi-tenant secret manager. Secrets stay encrypted in PostgreSQL and are delivered as rendered configuration to Kubernetes clusters, VMs, CI pipelines, and plain processes."
+    >
+    <link rel="icon" href="docs/assets/logo.svg" type="image/svg+xml">
+    <style>
+      :root {
+        --bg: #f6f9f8;
+        --surface: #ffffff;
+        --ink: #10201e;
+        --muted: #556663;
+        --line: #d9e4e1;
+        --line-strong: #bfcfcc;
+        --accent: #0f766e;
+        --accent-ink: #0b5c56;
+        --code-bg: #0f1d1b;
+        --code-ink: #d9f0ec;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+        --sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        -webkit-text-size-adjust: 100%;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--sans);
+        font-size: 16px;
+        line-height: 1.65;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: var(--accent-ink);
+        text-underline-offset: 3px;
+        text-decoration-thickness: 1px;
+      }
+
+      a:hover {
+        color: var(--accent);
+      }
+
+      ::selection {
+        background: #ccebe6;
+      }
+
+      .site-header {
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+
+      .site-header .inner {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 14px 24px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--ink);
+        text-decoration: none;
+        font-weight: 650;
+        font-size: 1.05rem;
+        letter-spacing: -0.01em;
+      }
+
+      .brand img {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        display: block;
+      }
+
+      .github-button {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 12px;
+        border: 1px solid var(--line-strong);
+        border-radius: 7px;
+        background: var(--surface);
+        color: var(--ink);
+        font-size: 0.875rem;
+        font-weight: 550;
+        line-height: 1;
+        text-decoration: none;
+        white-space: nowrap;
+      }
+
+      .github-button:hover {
+        border-color: var(--accent);
+        color: var(--accent-ink);
+        text-decoration: none;
+      }
+
+      .github-button svg {
+        width: 16px;
+        height: 16px;
+        flex: none;
+      }
+
+      main {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      section {
+        padding: 44px 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      section:last-of-type {
+        border-bottom: 0;
+      }
+
+      h1 {
+        margin: 0 0 16px;
+        max-width: 22ch;
+        font-size: clamp(2rem, 4.8vw, 2.85rem);
+        line-height: 1.12;
+        letter-spacing: -0.035em;
+        font-weight: 720;
+      }
+
+      h2 {
+        margin: 0 0 12px;
+        font-size: 1.25rem;
+        line-height: 1.3;
+        letter-spacing: -0.015em;
+        font-weight: 680;
+      }
+
+      h3 {
+        margin: 0 0 4px;
+        font-size: 0.975rem;
+        line-height: 1.4;
+        font-weight: 650;
+      }
+
+      p {
+        margin: 0 0 14px;
+      }
+
+      p:last-child {
+        margin-bottom: 0;
+      }
+
+      .lede {
+        max-width: 68ch;
+        margin-bottom: 24px;
+        font-size: 1.125rem;
+        line-height: 1.58;
+        color: #2a3b38;
+      }
+
+      .muted {
+        color: var(--muted);
+      }
+
+      .get-started {
+        padding-top: 52px;
+      }
+
+      .section-label {
+        margin: 0 0 12px;
+        color: var(--accent-ink);
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+
+      .why {
+        max-width: 72ch;
+      }
+
+      .value-list {
+        margin: 28px 0 0;
+        border-top: 1px solid var(--line);
+      }
+
+      .value-row {
+        display: grid;
+        grid-template-columns: 190px minmax(0, 1fr);
+        gap: 20px;
+        padding: 16px 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .value-row p {
+        color: var(--muted);
+        margin: 0;
+        font-size: 0.95rem;
+      }
+
+      .quickstart {
+        margin-top: 32px;
+      }
+
+      pre {
+        margin: 14px 0;
+        padding: 16px 18px;
+        overflow-x: auto;
+        border-radius: 8px;
+        background: var(--code-bg);
+        color: var(--code-ink);
+        font-family: var(--mono);
+        font-size: 0.875rem;
+        line-height: 1.6;
+      }
+
+      code {
+        font-family: var(--mono);
+        font-size: 0.9em;
+      }
+
+      p code,
+      li code,
+      td code {
+        padding: 1px 5px;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        background: var(--surface);
+        color: #17322f;
+      }
+
+      .note {
+        color: var(--muted);
+        font-size: 0.925rem;
+      }
+
+      .link-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 20px;
+        margin-top: 16px;
+        font-size: 0.925rem;
+        font-weight: 550;
+      }
+
+      .link-row a::after {
+        content: " →";
+        font-weight: 400;
+      }
+
+      .fit-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 32px;
+        margin-top: 16px;
+      }
+
+      ul {
+        margin: 10px 0 0;
+        padding-left: 19px;
+      }
+
+      li {
+        margin: 0 0 8px;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+
+      li:last-child {
+        margin-bottom: 0;
+      }
+
+      li strong {
+        color: var(--ink);
+        font-weight: 600;
+      }
+
+      table {
+        width: 100%;
+        margin-top: 14px;
+        border-collapse: collapse;
+        font-size: 0.925rem;
+      }
+
+      th,
+      td {
+        padding: 11px 14px 11px 0;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th {
+        color: var(--ink);
+        font-size: 0.8rem;
+        font-weight: 650;
+        letter-spacing: 0.02em;
+      }
+
+      td {
+        color: var(--muted);
+      }
+
+      td:first-child {
+        width: 190px;
+        color: var(--ink);
+        font-weight: 600;
+      }
+
+      footer {
+        border-top: 1px solid var(--line);
+        background: var(--surface);
+      }
+
+      footer .inner {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 20px 24px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 24px;
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+
+      footer a {
+        color: var(--muted);
+      }
+
+      footer a:hover {
+        color: var(--accent-ink);
+      }
+
+      @media (max-width: 640px) {
+        .site-header .inner,
+        main,
+        footer .inner {
+          padding-left: 18px;
+          padding-right: 18px;
+        }
+
+        section {
+          padding: 34px 0;
+        }
+
+        .get-started {
+          padding-top: 40px;
+        }
+
+        .value-row {
+          grid-template-columns: 1fr;
+          gap: 4px;
+          padding: 14px 0;
+        }
+
+        .fit-grid {
+          grid-template-columns: 1fr;
+          gap: 26px;
+        }
+
+        table,
+        thead,
+        tbody,
+        th,
+        td,
+        tr {
+          display: block;
+        }
+
+        thead {
+          display: none;
+        }
+
+        tr {
+          padding: 10px 0;
+          border-bottom: 1px solid var(--line);
+        }
+
+        td {
+          padding: 2px 0;
+          border: 0;
+        }
+
+        td:first-child {
+          width: auto;
+          padding-bottom: 4px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="inner">
+        <a class="brand" href="./">
+          <img src="docs/assets/logo.svg" alt="" width="34" height="34">
+          <span>Clavis</span>
+        </a>
+        <a
+          class="github-button"
+          href="https://github.com/itsmunim/clavis"
+          target="_blank"
+          rel="noreferrer"
+          aria-label="Clavis on GitHub"
+        >
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path
+              d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
+            />
+          </svg>
+          GitHub
+        </a>
+      </div>
+    </header>
+
+    <main>
+      <section class="get-started" id="get-started">
+        <h1>Secrets managed in one place, delivered where they run.</h1>
+        <p class="lede">
+          Clavis is a lightweight, multi-tenant secret manager. It keeps secrets encrypted in
+          PostgreSQL and delivers them as rendered configuration to Kubernetes clusters, VMs, CI
+          pipelines, or plain processes.
+        </p>
+
+        <div class="why">
+          <h2>Why Clavis exists</h2>
+          <p>
+            Managing secrets for one application is straightforward. Across several applications,
+            environments, and clusters, they tend to spread into encrypted files in each repository,
+            a separate controller per cluster, or credentials for a central store in every
+            environment. Each copy is another thing to maintain and another set of keys to protect.
+            Rotating a key can mean re-encrypting files and coordinating every destination.
+          </p>
+          <p>
+            Clavis separates where secrets are managed from where they are delivered. Teams manage
+            secrets once in a central encrypted store. Destinations receive encrypted Git
+            projections or render secrets locally with a lightweight render-only instance that does
+            not connect to PostgreSQL.
+          </p>
+        </div>
+
+        <div class="value-list" aria-label="What Clavis provides">
+          <div class="value-row">
+            <h3>One encrypted source of truth</h3>
+            <p>
+              Tenants and secret groups live in PostgreSQL. Values are encrypted with AES-256-GCM
+              using envelope encryption: a platform root key wraps tenant keys, and tenant keys
+              wrap per-group data keys.
+            </p>
+          </div>
+          <div class="value-row">
+            <h3>GitOps without plaintext in Git</h3>
+            <p>
+              Encrypted documents are projected to configured Git destinations. Render-only nodes
+              decrypt at deployment time and render Kubernetes Secrets or application configuration;
+              they need no database connection.
+            </p>
+          </div>
+          <div class="value-row">
+            <h3>Key rotation without rewriting payloads</h3>
+            <p>
+              Rotating a tenant key rewraps the existing data keys under the new key and syncs
+              updated projections. Stored secret payloads do not need to be decrypted and encrypted
+              again.
+            </p>
+          </div>
+          <div class="value-row">
+            <h3>Delivery beyond Kubernetes</h3>
+            <p>
+              The same encrypted documents can be rendered as Kubernetes Secrets, plaintext secret
+              groups, or custom JSON and YAML through templates. Applications that cannot wait for a
+              Git round-trip can call the API directly.
+            </p>
+          </div>
+          <div class="value-row">
+            <h3>Scoped access and audit records</h3>
+            <p>
+              API clients use short-lived EdDSA JWTs with explicit scopes and tenant allowlists.
+              Plaintext reads and administrative operations are audited, and single-key endpoints
+              allow updating or reading one key without exposing the whole group.
+            </p>
+          </div>
+        </div>
+
+        <div class="quickstart" id="quickstart">
+          <h2>Try it locally</h2>
+          <h3>With Docker Compose</h3>
+          <p>
+            Docker Compose starts PostgreSQL, generates missing key material under
+            <code>secrets/</code>, applies migrations, and serves the API on port 3000.
+          </p>
+          <pre><code>git clone https://github.com/itsmunim/clavis.git
+cd clavis
+docker compose up --build</code></pre>
+
+          <h3>Or with the published Docker image</h3>
+          <p>
+            The same stack can be run with the published
+            <code>ghcr.io/itsmunim/clavis</code> image directly:
+          </p>
+          <pre><code>mkdir -p secrets
+
+# PostgreSQL
+docker network create clavis
+docker run -d --name clavis-db --network clavis \
+  -e POSTGRES_USER=clavis -e POSTGRES_PASSWORD=replace-me -e POSTGRES_DB=clavis \
+  -v clavis-pgdata:/var/lib/postgresql/data postgres:16-alpine
+
+# Encryption/signing keys and bootstrap token
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/secrets:/secrets" \
+  ghcr.io/itsmunim/clavis:v0.1.1 node scripts/generate-keys.mjs /secrets
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/secrets:/secrets" \
+  -e TOKEN_SIGNING_KEY_FILE=/secrets/token-signing-key \
+  -e BOOTSTRAP_TOKEN_FILE=/secrets/bootstrap-token \
+  ghcr.io/itsmunim/clavis:v0.1.1 node scripts/generate-bootstrap-token.mjs
+
+# Apply migrations, then start the API and worker
+docker run --rm --network clavis --user "$(id -u):$(id -g)" \
+  -v "$PWD/secrets:/run/secrets:ro" \
+  -e DATABASE_HOST=clavis-db -e DATABASE_USERNAME=clavis \
+  -e DATABASE_PASSWORD=replace-me -e DATABASE_DBNAME=clavis \
+  ghcr.io/itsmunim/clavis:v0.1.1 node dist/database/migrate.js up
+docker run -d --name clavis --network clavis -p 3000:3000 \
+  --user "$(id -u):$(id -g)" -v "$PWD/secrets:/run/secrets:ro" \
+  -e ROLE=all -e DATABASE_HOST=clavis-db -e DATABASE_USERNAME=clavis \
+  -e DATABASE_PASSWORD=replace-me -e DATABASE_DBNAME=clavis \
+  -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
+  -e TOKEN_SIGNING_KEY_FILE=/run/secrets/token-signing-key \
+  -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
+  ghcr.io/itsmunim/clavis:v0.1.1</code></pre>
+          <p class="note">
+            Then open <code>http://localhost:3000/docs</code> for the API reference. A bootstrap
+            token for registering the first API client is written to
+            <code>secrets/bootstrap-token</code>.
+          </p>
+          <div class="link-row">
+            <a href="https://github.com/itsmunim/clavis#quick-start">Quick start</a>
+            <a href="https://github.com/itsmunim/clavis/blob/main/docs/setup-journey.md"
+              >Setup journey</a
+            >
+            <a
+              href="https://github.com/itsmunim/clavis/blob/main/docs/operations/production-readiness.md"
+              >Production readiness</a
+            >
+          </div>
+        </div>
+      </section>
+
+      <section id="fit">
+        <p class="section-label">Where it fits</p>
+        <h2>Good for static secrets across environments. Not a full secrets platform.</h2>
+        <div class="fit-grid">
+          <div>
+            <h3>A good fit when you</h3>
+            <ul>
+              <li>manage static secrets across multiple applications, environments, or clusters;</li>
+              <li>
+                want encrypted Git delivery without committing plaintext or giving every repository
+                its own decryption key setup;
+              </li>
+              <li>want lightweight renderers that do not need PostgreSQL access;</li>
+              <li>
+                need both Kubernetes Secrets and configuration for VMs, CI jobs, or plain
+                containers.
+              </li>
+            </ul>
+          </div>
+          <div>
+            <h3>Look elsewhere when you need</h3>
+            <ul>
+              <li>
+                dynamic database credentials, PKI, or short-lived leased credentials &mdash;
+                HashiCorp Vault and similar platforms are built for that;
+              </li>
+              <li>a hosted web UI or built-in team approval workflows;</li>
+              <li>
+                secrets that are always retrieved directly from a service without a Git or
+                rendering step.
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="delivery">
+        <p class="section-label">Delivery models</p>
+        <h2>Choose where decryption happens</h2>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              <th scope="col">How it works</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Cluster GitOps</td>
+              <td>
+                Encrypted documents are synced to Git. A render-only Clavis instance in the target
+                environment decrypts and renders them before apply.
+              </td>
+            </tr>
+            <tr>
+              <td>Build-time injection</td>
+              <td>
+                The same encrypted documents are synced to the application repository and rendered
+                by a CI job into the deployment bundle. The render-only container and
+                reverse-render endpoint are available; a packaged CI example is not included yet.
+              </td>
+            </tr>
+            <tr>
+              <td>Runtime API</td>
+              <td>
+                An application authenticates to the central API, which decrypts and returns rendered
+                configuration on demand. The API is available; there is no turnkey sidecar or init
+                container yet.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </main>
+
+    <footer>
+      <div class="inner">
+        <span>Clavis &middot; Apache-2.0 &middot; &copy; 2026 Md Abdul Munim</span>
+        <span>
+          <a href="https://github.com/itsmunim/clavis">Source</a> &middot;
+          <a href="https://github.com/itsmunim/clavis/blob/main/LICENSE">License</a>
+        </span>
+      </div>
+    </footer>
+  </body>
+</html>
