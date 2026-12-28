@@ -69,4 +69,30 @@ describe('sync location templates', () => {
       DEFAULT_SECRET_GROUP_SYNC_LOCATION,
     );
   });
+
+  it('rejects invalid template syntax and unavailable tokens', () => {
+    expect(() => assertValidTenantSyncLocation('')).toThrow();
+    expect(() => assertValidTenantSyncLocation(123)).toThrow();
+    expect(() => assertValidTenantSyncLocation('a'.repeat(513))).toThrow();
+    expect(() => assertValidTenantSyncLocation('secrets\\bad')).toThrow();
+    expect(() => assertValidTenantSyncLocation('secrets\u0001bad')).toThrow();
+    expect(() => assertValidTenantSyncLocation('secrets/{{bogus.id}}')).toThrow();
+    expect(() => assertValidTenantSyncLocation('secrets/{{tenant.unknown}}')).toThrow();
+    expect(() => assertValidTenantSyncLocation('secrets/{{tenant.metadata.env.extra}}')).toThrow();
+    expect(() => assertValidSecretGroupSyncLocation('secrets/{unbalanced')).toThrow();
+    expect(() => assertValidSecretGroupSyncLocation('secrets/{{unclosed')).toThrow();
+  });
+
+  it('rejects rendered paths with invalid characters or traversal segments', () => {
+    expect(() => renderSyncLocation('bad path', { tenant })).toThrow();
+    expect(() => renderSyncLocation('', { tenant })).toThrow();
+    expect(() => renderSyncLocation('tenants/..', { tenant })).toThrow();
+    expect(() => renderSyncLocation('tenants/./x', { tenant })).toThrow();
+    expect(() => renderSyncLocation('tenants/{{tenant.metadata.missing}}', { tenant })).toThrow();
+    expect(() =>
+      renderSyncLocation('tenants/{{tenant.metadata.empty}}', {
+        tenant: { ...tenant, metadata: { empty: '---' } },
+      }),
+    ).toThrow();
+  });
 });

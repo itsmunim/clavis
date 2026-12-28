@@ -283,3 +283,83 @@ describe('PayloadCryptoService', () => {
     ).rejects.toBeInstanceOf(CryptoError);
   });
 });
+
+describe('PayloadCryptoService error branches', () => {
+  it('rejects unserializable payloads and unexpected provider errors', async () => {
+    const ctx = await setupContext();
+    await expect(
+      ctx.crypto.encrypt({
+        tenantId: 'tenant-a',
+        secretGroupId: 'group-1',
+        payloadVersion: 1,
+        kekVersion: 1,
+        payload: { toJSON: () => undefined } as never,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PAYLOAD' });
+
+    const failing = new PayloadCryptoService({
+      wrapDataKey: async () => {
+        throw new Error('unexpected provider failure');
+      },
+    } as never);
+    await expect(
+      failing.encrypt({
+        tenantId: 'tenant-a',
+        secretGroupId: 'group-1',
+        payloadVersion: 1,
+        kekVersion: 1,
+        payload: { a: 'b' },
+      }),
+    ).rejects.toMatchObject({ code: 'ENCRYPTION_FAILED' });
+  });
+
+  it('rejects wrong DEK lengths and invalid envelopes', async () => {
+    const ctx = await setupContext();
+    const encrypted = await ctx.crypto.encrypt({
+      tenantId: 'tenant-a',
+      secretGroupId: 'group-1',
+      payloadVersion: 1,
+      kekVersion: 1,
+      payload: { a: 'b' },
+    });
+    const wrongDek = new PayloadCryptoService({
+      unwrapDataKey: async () => Buffer.alloc(16),
+    } as never);
+    await expect(
+      wrongDek.decrypt({
+        tenantId: 'tenant-a',
+        secretGroupId: 'group-1',
+        payloadVersion: 1,
+        encryptedPayload: encrypted,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_KEY_MATERIAL' });
+
+    const stub = new PayloadCryptoService({
+      unwrapDataKey: async () => Buffer.alloc(32),
+    } as never);
+    await expect(
+      stub.decrypt({
+        tenantId: 'tenant-a',
+        secretGroupId: 'group-1',
+        payloadVersion: 1,
+        encryptedPayload: null as never,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_CIPHERTEXT_ENVELOPE' });
+    await expect(
+      ctx.crypto.decrypt({
+        tenantId: 'tenant-a',
+        secretGroupId: 'group-1',
+        payloadVersion: 1,
+        encryptedPayload: { ...encrypted, kekVersion: 0 },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_CIPHERTEXT_ENVELOPE' });
+    await expect(
+      ctx.crypto.decrypt({
+        tenantId: 'tenant-a',
+        secretGroupId: 'group-1',
+        payloadVersion: 1,
+        encryptedPayload: { ...encrypted, wrappingProvider: '' },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_CIPHERTEXT_ENVELOPE' });
+  });
+});

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AppConfigService } from '../common/config/app-config.service.js';
 import { RateLimiterService } from './rate-limiter.service.js';
 
@@ -26,6 +26,24 @@ describe('RateLimiterService', () => {
     const limiter = makeService({ rateLimitEnabled: false });
     for (let index = 0; index < 10; index += 1) {
       expect(limiter.consume('alice').allowed).toBe(true);
+    }
+  });
+});
+
+describe('RateLimiterService window sweeping', () => {
+  it('removes expired windows and resets counts after the window passes', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const limiter = makeService({ rateLimitWindowSeconds: 60, rateLimitMaxRequests: 1 });
+      expect(limiter.consume('alice').allowed).toBe(true);
+      expect(limiter.consume('alice').allowed).toBe(false);
+      vi.advanceTimersByTime(61_000);
+      expect(limiter.consume('alice').allowed).toBe(true);
+      vi.advanceTimersByTime(2 * 60_000);
+      expect(limiter.consume('bob').allowed).toBe(true);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

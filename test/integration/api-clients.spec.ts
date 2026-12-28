@@ -212,6 +212,151 @@ describe('API client credentials (integration)', () => {
       .expect(200);
   });
 
+  it('lists, reads, and updates clients including secret rotation and validation errors', async () => {
+    const listed = await api()
+      .get('/api/v1/clients?limit=500&offset=-1')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(listed.body.pagination).toEqual({ limit: 100, offset: 0, total: 1 });
+    expect(listed.body.items[0]).not.toHaveProperty('clientSecret');
+    expect(listed.body.items[0]).not.toHaveProperty('clientSecretHash');
+
+    const fallback = await api()
+      .get('/api/v1/clients?limit=bad&offset=bad')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(fallback.body.pagination).toEqual({ limit: 20, offset: 0, total: 1 });
+
+    await api()
+      .get(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    await api()
+      .get('/api/v1/clients/cl_missing')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(404);
+
+    const updated = await api()
+      .patch(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Renamed client',
+        scopes: ['tenant:read', 'tenant:read'],
+        tenants: ['11111111-1111-1111-1111-111111111111', '11111111-1111-1111-1111-111111111111'],
+        rotateSecret: true,
+      })
+      .expect(200);
+    expect(updated.body).toMatchObject({
+      clientId,
+      name: 'Renamed client',
+      scopes: ['tenant:read'],
+      tenants: ['11111111-1111-1111-1111-111111111111'],
+    });
+    expect(updated.body.clientSecret.startsWith('clsk_')).toBe(true);
+    clientSecret = updated.body.clientSecret;
+
+    const issued = await api()
+      .post('/api/v1/oauth/token')
+      .set('Authorization', basic(clientId, clientSecret))
+      .send({ grant_type: 'client_credentials' })
+      .expect(200);
+    expect(issued.body.scope).toBe('tenant:read');
+
+    const noChange = await api()
+      .patch(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+    expect(noChange.body.name).toBe('Renamed client');
+
+    await api()
+      .patch(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: '   ' })
+      .expect(400);
+    await api()
+      .patch(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ scopes: [] })
+      .expect(400);
+    await api()
+      .patch(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ scopes: ['unknown:scope'] })
+      .expect(400);
+    await api()
+      .patch(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ tenants: [] })
+      .expect(400);
+    await api()
+      .patch(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ tenants: ['*', '11111111-1111-1111-1111-111111111111'] })
+      .expect(400);
+    await api()
+      .patch(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ tenants: ['not-a-uuid'] })
+      .expect(400);
+    await api()
+      .patch(`/api/v1/clients/${clientId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ tenants: [123] })
+      .expect(400);
+    await api()
+      .patch('/api/v1/clients/ab')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'x' })
+      .expect(400);
+    await api()
+      .patch('/api/v1/clients/cl_missing')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'x' })
+      .expect(404);
+    await api()
+      .patch('/api/v1/clients/cl_missing')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ rotateSecret: true })
+      .expect(404);
+  });
+
+  it('permanently deletes a client and reports invalid or missing ids', async () => {
+    const created = await api()
+      .post('/api/v1/clients')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Disposable', scopes: ['tenant:read'], tenants: ['*'] })
+      .expect(201);
+    const disposableId = created.body.clientId as string;
+    const disposableSecret = created.body.clientSecret as string;
+
+    await api()
+      .delete('/api/v1/clients/ab')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(400);
+    await api()
+      .delete('/api/v1/clients/cl_missing')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(404);
+    await api()
+      .delete(`/api/v1/clients/${disposableId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(204);
+    await api()
+      .get(`/api/v1/clients/${disposableId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(404);
+    await api()
+      .delete(`/api/v1/clients/${disposableId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(404);
+    await api()
+      .post('/api/v1/oauth/token')
+      .set('Authorization', basic(disposableId, disposableSecret))
+      .send({ grant_type: 'client_credentials' })
+      .expect(401);
+  });
+
   it('exposes the public JWKS without authentication', async () => {
     const jwks = await api().get('/.well-known/jwks.json').expect(200);
     expect(Array.isArray(jwks.body.keys)).toBe(true);

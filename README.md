@@ -721,15 +721,15 @@ Common commands:
 
 ## Current security checks
 
-Last recorded audit: **20 December 2026**.
+Last recorded audit: **28 December 2026**.
 
 | Check | Result |
 | --- | --- |
 | Production dependency audit | No reported issues |
 | Full dependency audit | No reported issues |
 | Lint, typecheck, and build | Passed |
-| Test suite | 139 tests passed |
-| Line coverage | 73.0% |
+| Test suite | 216 tests passed (164 unit + 52 integration) |
+| Line coverage | 90.4% (branches 80.9%, functions 94.6%) |
 
 ## License
 
