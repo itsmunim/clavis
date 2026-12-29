@@ -13,6 +13,7 @@ export const SCOPES = {
   TENANT_KEY_ROTATE: 'tenant-key:rotate',
   TENANT_KEY_REWRAP: 'tenant-key:rewrap',
   TENANT_KEY_RETIRE: 'tenant-key:retire',
+  PLATFORM_KEY_ROTATE: 'platform-key:rotate',
   GIT_DESTINATION_MANAGE: 'git-destination:manage',
   TEMPLATE_MANAGE: 'template:manage',
   CLIENT_MANAGE: 'client:manage',

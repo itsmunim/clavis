@@ -46,6 +46,10 @@ export class RenderService {
     private readonly access: TenantAccessService,
   ) {
     this.rootKey = loadRootKeyFromFile(config.platformRootKeyFile);
+    if (config.platformRootKeyFileNew) {
+      // Validate the staged root key at startup when a rollover is configured.
+      loadRootKeyFromFile(config.platformRootKeyFileNew);
+    }
   }
 
   healthCheck(): { ok: boolean } {

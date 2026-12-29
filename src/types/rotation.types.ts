@@ -126,3 +126,12 @@ export interface RotationJobCountsRow {
   skipped: number;
   pending: number;
 }
+
+export interface RotatePlatformRootKeyResponse {
+  status: 'ROTATED';
+  previousRootKeyFingerprint: string;
+  activeRootKeyFingerprint: string;
+  tenantKeyVersionsRewrapped: number;
+  tenants: number;
+  tenantProjectionsQueued: number;
+}

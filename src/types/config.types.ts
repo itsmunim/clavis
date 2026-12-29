@@ -27,6 +27,7 @@ export interface Env {
   DATABASE_SSL: boolean;
   DATABASE_POOL_MAX: number;
   PLATFORM_ROOT_KEY_FILE: string;
+  PLATFORM_ROOT_KEY_FILE_NEW?: string;
   TOKEN_SIGNING_KEY_FILE?: string;
   TOKEN_PUBLIC_KEY_FILE?: string;
   CLIENT_ACCESS_TOKEN_TTL_SECONDS: number;

@@ -255,6 +255,8 @@ Clavis uses envelope encryption:
 
 The platform root key is supplied through `PLATFORM_ROOT_KEY_FILE` as a key file. KMS-backed key providers are not available yet; store the key file using your platform's secret-management mechanism and mount it at runtime.
 
+Platform root-key rotation uses an explicit two-key handover. Mount the next root key at `PLATFORM_ROOT_KEY_FILE_NEW` on the API, workers, and render-only instances, configure that path and restart the processes so they load both keys, then call `POST /api/v1/platform/root-key/rotate` with a client that has the `platform-key:rotate` scope and `confirm: true`. Clavis compares the two keys first (identical keys are rejected without doing work), rewraps every tenant KEK under the new root key, records the active key fingerprint, and queues tenant projection updates. DEKs and encrypted payloads are not changed. KMS or an external secret controller can project both key files; no Clavis KMS adapter is required for this flow.
+
 Git projections contain encrypted payloads and wrapped keys. They do not contain plaintext secret values, unwrapped DEKs, or unwrapped KEKs.
 
 ```mermaid
@@ -525,7 +527,7 @@ All application routes are under `/api/v1`. The full request and response schema
 | Tenants | Create, read, update, and permanently delete tenants |
 | Secret groups | Create, list, read, update, read/set/delete individual keys, permanently delete, and render secret groups |
 | Rendering | Render a database-backed secret group or reverse-render encrypted Git documents |
-| Keys | Rotate tenant keys, list key versions, rewrap secret-group keys, and retire old keys |
+| Keys | Rotate tenant keys, list key versions, rewrap secret-group keys, retire old keys, and rotate the platform root key |
 | Git destinations | Configure repositories, test connections, preview changes, sync, and inspect sync status |
 | Templates | Define reusable JSON/YAML Handlebars output templates |
 | API clients | Register, rotate, disable, and delete machine clients |
@@ -545,6 +547,8 @@ DELETE /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/keys/:key
 POST   /api/v1/tenants/:tenantId/secret-groups/:secretGroupId/kubernetes-secret
 POST   /api/v1/render/kubernetes-secret
 POST   /api/v1/render/secret-group
+
+POST /api/v1/platform/root-key/rotate
 
 POST /api/v1/tenants/:tenantId/keys/rotate
 POST /api/v1/tenants/:tenantId/rewrap
@@ -596,6 +600,8 @@ Tenant key rotation creates and activates a new KEK version. Rewrap jobs then up
 
 An old key version can only be retired when no secret group references it and the required Git projections have completed.
 
+**Platform root-key rotation** is a separate, platform-wide operation (`POST /api/v1/platform/root-key/rotate`, scope `platform-key:rotate`, `confirm: true`). It rewraps every tenant KEK from the current root key (`PLATFORM_ROOT_KEY_FILE`) to the staged next root key (`PLATFORM_ROOT_KEY_FILE_NEW`), updates the persisted active-root-key fingerprint, and queues tenant document projections so Git renderers receive the rewrapped key material. It refuses to run if the two keys are identical, if the next key is already active, or if tenant key rotation jobs are queued or running. After the rotation completes and tenant projections have synced, roll `PLATFORM_ROOT_KEY_FILE` to the new key on all processes and renderers, remove `PLATFORM_ROOT_KEY_FILE_NEW`, and restart.
+
 ## Runtime and scaling
 
 Clavis is distributed as one container image with three runtime roles:
@@ -627,6 +633,7 @@ Clavis accepts either `DATABASE_URL` or the individual PostgreSQL settings. `DAT
 | `DATABASE_PASSWORD` | One database configuration | PostgreSQL password |
 | `DATABASE_DBNAME` | One database configuration | PostgreSQL database name |
 | `PLATFORM_ROOT_KEY_FILE` | Yes | File containing the 32-byte platform root key |
+| `PLATFORM_ROOT_KEY_FILE_NEW` | No | Staged next root key file used by `POST /api/v1/platform/root-key/rotate` |
 | `TOKEN_SIGNING_KEY_FILE` | API / all roles | Ed25519 private signing key |
 | `TOKEN_PUBLIC_KEY_FILE` | Decrypt-only | Ed25519 public key used to verify tokens |
 | `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` | Git destinations | 32-byte key used to encrypt stored Git credentials |
@@ -728,7 +735,7 @@ Last recorded audit: **28 December 2026**.
 | Production dependency audit | No reported issues |
 | Full dependency audit | No reported issues |
 | Lint, typecheck, and build | Passed |
-| Test suite | 216 tests passed (164 unit + 52 integration) |
+| Test suite | 225 tests passed (172 unit + 53 integration) |
 | Line coverage | 90.4% (branches 80.9%, functions 94.6%) |
 
 ## License

@@ -5,6 +5,7 @@ import { GitDestinationEntity } from '../git-destinations/entities/git-destinati
 import { GitDestinationBatchEntity } from '../git-sync/entities/git-destination-batch.entity.js';
 import { KeyRotationJobItemEntity } from '../key-management/entities/key-rotation-job-item.entity.js';
 import { KeyRotationJobEntity } from '../key-management/entities/key-rotation-job.entity.js';
+import { PlatformRootKeyStateEntity } from '../key-management/entities/platform-root-key-state.entity.js';
 import { TenantKeyVersionEntity } from '../key-management/entities/tenant-key-version.entity.js';
 import { OutboxEventEntity } from '../outbox/entities/outbox-event.entity.js';
 import { SecretGroupEntity } from '../secret-groups/entities/secret-group.entity.js';
@@ -16,6 +17,7 @@ export const databaseEntities = [
   TemplateEntity,
   TenantEntity,
   TenantKeyVersionEntity,
+  PlatformRootKeyStateEntity,
   SecretGroupEntity,
   OutboxEventEntity,
   AuditEventEntity,

@@ -45,6 +45,7 @@ describe('PostgreSQL migrations (integration)', () => {
         'api_clients',
         'git_destinations',
         'git_destination_batches',
+        'platform_root_key_state',
         'schema_migrations',
       ]),
     );
@@ -55,6 +56,7 @@ describe('PostgreSQL migrations (integration)', () => {
     expect(migrations.map((row) => row.name)).toEqual([
       'InitialSchema1797942119707',
       'HardDeleteAndDirectCommit1798305813435',
+      'AddPlatformRootKeyState1798400000000',
     ]);
   });
 
@@ -79,7 +81,7 @@ describe('PostgreSQL migrations (integration)', () => {
     expect(log.downQueries).toEqual([]);
   });
 
-  it('reverts both migrations and reapplies them', async () => {
+  it('reverts all migrations and reapplies them', async () => {
     const admin = createDataSource({ url: container.getConnectionUri() });
     await admin.initialize();
     const dbName = `clavis_migration_${Date.now()}`;
@@ -90,6 +92,7 @@ describe('PostgreSQL migrations (integration)', () => {
     try {
       await downDataSource.initialize();
       await downDataSource.runMigrations();
+      await downDataSource.undoLastMigration();
       await downDataSource.undoLastMigration();
       await downDataSource.undoLastMigration();
 
@@ -106,6 +109,7 @@ describe('PostgreSQL migrations (integration)', () => {
       expect(applied.map((row) => row.name)).toEqual([
         'InitialSchema1797942119707',
         'HardDeleteAndDirectCommit1798305813435',
+        'AddPlatformRootKeyState1798400000000',
       ]);
     } finally {
       if (downDataSource.isInitialized) {

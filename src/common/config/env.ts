@@ -60,6 +60,7 @@ export const envSchema = z
     DATABASE_POOL_MAX: intFromEnv(20, 1, 500),
 
     PLATFORM_ROOT_KEY_FILE: z.string().min(1),
+    PLATFORM_ROOT_KEY_FILE_NEW: optionalNonEmptyString,
 
     TOKEN_SIGNING_KEY_FILE: optionalNonEmptyString,
     TOKEN_PUBLIC_KEY_FILE: optionalNonEmptyString,

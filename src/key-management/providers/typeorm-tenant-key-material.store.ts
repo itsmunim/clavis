@@ -20,6 +20,13 @@ const VALID_STATUSES: KeyVersionStatus[] = [
 export class TypeOrmTenantKeyMaterialStore implements TenantKeyMaterialStore {
   constructor(private readonly dataSource: DataSource) {}
 
+  async getActiveRootKeyFingerprint(): Promise<string | null> {
+    const rows = (await this.dataSource.query(
+      `SELECT active_fingerprint FROM platform_root_key_state WHERE id = 1`,
+    )) as Array<{ active_fingerprint: string }>;
+    return rows[0]?.active_fingerprint ?? null;
+  }
+
   async getTenantKeyMaterial(input: {
     tenantId: string;
     version: number;

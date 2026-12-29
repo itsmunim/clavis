@@ -424,6 +424,11 @@ export function buildOpenApiDocument(): OpenAPIObject {
           required: ['confirm'],
           properties: { confirm: { type: 'boolean', enum: [true] } },
         },
+        RotatePlatformRootKey: {
+          type: 'object',
+          required: ['confirm'],
+          properties: { confirm: { type: 'boolean', enum: [true] } },
+        },
         StartRewrap: {
           type: 'object',
           properties: {
@@ -1305,6 +1310,32 @@ export function buildOpenApiDocument(): OpenAPIObject {
             '403': errorResponse,
             '409': errorResponse,
             '422': errorResponse,
+          },
+        },
+      },
+      '/api/v1/platform/root-key/rotate': {
+        post: {
+          tags: ['Key rotation'],
+          summary: 'Rotate the platform root key across all tenant KEKs',
+          description:
+            'Rewraps every tenant KEK from PLATFORM_ROOT_KEY_FILE to PLATFORM_ROOT_KEY_FILE_NEW, updates the active root key fingerprint, and queues tenant projection updates. Requires confirm=true and a client with platform-key:rotate. Identical keys, an already-active next key, or queued/running tenant key rotation jobs are rejected.',
+          requestBody: jsonBody({ $ref: '#/components/schemas/RotatePlatformRootKey' }, { confirm: true }),
+          responses: {
+            '200': jsonResponse('Platform root key rotated', {
+              type: 'object',
+              properties: {
+                status: { type: 'string', example: 'ROTATED' },
+                previousRootKeyFingerprint: { type: 'string' },
+                activeRootKeyFingerprint: { type: 'string' },
+                tenantKeyVersionsRewrapped: { type: 'integer' },
+                tenants: { type: 'integer' },
+                tenantProjectionsQueued: { type: 'integer' },
+              },
+            }),
+            '400': errorResponse,
+            '401': errorResponse,
+            '403': errorResponse,
+            '409': errorResponse,
           },
         },
       },

@@ -68,6 +68,7 @@ Until a chart ships, a manifest set must include, at minimum:
 ## Key management
 
 - The **platform root key** unlocks everything: store it in a KMS-backed secret store or equivalent, mount it at runtime, and never commit or image-bake it. KMS-integrated key providers inside Clavis are not available yet.
+- To rotate the platform root key, mount the next key at `PLATFORM_ROOT_KEY_FILE_NEW` on the API, workers, and render-only instances, configure that path and restart the processes so both keys are loaded, then call `POST /api/v1/platform/root-key/rotate` with `platform-key:rotate` and `confirm: true`. This rewraps tenant KEKs and queues tenant projections without touching payloads; after projections sync, point `PLATFORM_ROOT_KEY_FILE` at the new key on all processes and renderers, remove the `_NEW` configuration, and restart.
 - **Rotate tenant keys** using the key-rotation endpoints; rewrapping does not re-encrypt payloads. Follow the [key-rotation runbook](../runbooks/key-rotation.md).
 - The **Git credential encryption key** protects stored provider credentials at rest; losing it means re-entering Git credentials.
 - The **token signing key** mints access tokens. Rotating it invalidates outstanding tokens; decrypt-only renderers need the matching public key.
