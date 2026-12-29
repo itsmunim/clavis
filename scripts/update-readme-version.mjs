@@ -10,6 +10,7 @@
 // Files updated:
 //   README.md             ghcr.io/itsmunim/clavis:(latest|vX.Y.Z) -> ghcr.io/itsmunim/clavis:vX.Y.Z
 //   docs/setup-journey.md same image-reference replacement
+//   docs/index.html      same image-reference replacement
 //   package.json          "version" field -> X.Y.Z
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -42,6 +43,10 @@ const updates = [
   },
   {
     file: join('docs', 'setup-journey.md'),
+    update: (content) => content.replace(imagePattern, `ghcr.io/itsmunim/clavis:${tag}`),
+  },
+  {
+    file: join('docs', 'index.html'),
     update: (content) => content.replace(imagePattern, `ghcr.io/itsmunim/clavis:${tag}`),
   },
   {

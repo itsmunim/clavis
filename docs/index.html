@@ -620,18 +620,18 @@ docker run -d --name clavis-db --network clavis \
 
 # Encryption/signing keys and bootstrap token
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/secrets:/secrets" \
-  ghcr.io/itsmunim/clavis:v0.1.1 node scripts/generate-keys.mjs /secrets
+  ghcr.io/itsmunim/clavis:v0.1.2 node scripts/generate-keys.mjs /secrets
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/secrets:/secrets" \
   -e TOKEN_SIGNING_KEY_FILE=/secrets/token-signing-key \
   -e BOOTSTRAP_TOKEN_FILE=/secrets/bootstrap-token \
-  ghcr.io/itsmunim/clavis:v0.1.1 node scripts/generate-bootstrap-token.mjs
+  ghcr.io/itsmunim/clavis:v0.1.2 node scripts/generate-bootstrap-token.mjs
 
 # Apply migrations, then start the API and worker
 docker run --rm --network clavis --user "$(id -u):$(id -g)" \
   -v "$PWD/secrets:/run/secrets:ro" \
   -e DATABASE_HOST=clavis-db -e DATABASE_USERNAME=clavis \
   -e DATABASE_PASSWORD=replace-me -e DATABASE_DBNAME=clavis \
-  ghcr.io/itsmunim/clavis:v0.1.1 node dist/database/migrate.js up
+  ghcr.io/itsmunim/clavis:v0.1.2 node dist/database/migrate.js up
 docker run -d --name clavis --network clavis -p 3000:3000 \
   --user "$(id -u):$(id -g)" -v "$PWD/secrets:/run/secrets:ro" \
   -e ROLE=all -e DATABASE_HOST=clavis-db -e DATABASE_USERNAME=clavis \
@@ -639,7 +639,7 @@ docker run -d --name clavis --network clavis -p 3000:3000 \
   -e PLATFORM_ROOT_KEY_FILE=/run/secrets/platform-root-key \
   -e TOKEN_SIGNING_KEY_FILE=/run/secrets/token-signing-key \
   -e GIT_CREDENTIAL_ENCRYPTION_KEY_FILE=/run/secrets/git-credential-encryption-key \
-  ghcr.io/itsmunim/clavis:v0.1.1</code></pre>
+  ghcr.io/itsmunim/clavis:v0.1.2</code></pre>
           <p class="note">
             Then open <code>http://localhost:3000/docs</code> for the API reference. A bootstrap
             token for registering the first API client is written to
