@@ -18,12 +18,18 @@ export class SecretGroupsRepository {
     return this.repo(manager).findOne({ where: { id, tenantId, status: 'ACTIVE' } });
   }
 
-  async findAnyById(
+  async findActiveByIdForUpdate(
     tenantId: string,
     id: string,
-    manager?: EntityManager,
+    manager: EntityManager,
   ): Promise<SecretGroupEntity | null> {
-    return this.repo(manager).findOne({ where: { id, tenantId } });
+    return this.repo(manager)
+      .createQueryBuilder('sg')
+      .setLock('pessimistic_write')
+      .where('sg.id = :id', { id })
+      .andWhere('sg.tenantId = :tenantId', { tenantId })
+      .andWhere('sg.status = :status', { status: 'ACTIVE' })
+      .getOne();
   }
 
   async findByName(
@@ -104,18 +110,15 @@ export class SecretGroupsRepository {
     return result.affected ?? 0;
   }
 
-  async softDelete(
-    input: {
-      tenantId: string;
-      id: string;
-      changes: Partial<SecretGroupEntity>;
-    },
+  async hardDelete(
+    input: { tenantId: string; id: string },
     manager: EntityManager,
   ): Promise<number> {
-    const result = await this.repo(manager).update(
-      { id: input.id, tenantId: input.tenantId, status: 'ACTIVE' },
-      input.changes as unknown as QueryDeepPartialEntity<SecretGroupEntity>,
-    );
+    const result = await this.repo(manager).delete({
+      id: input.id,
+      tenantId: input.tenantId,
+      status: 'ACTIVE',
+    });
     return result.affected ?? 0;
   }
 }

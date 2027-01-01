@@ -20,7 +20,7 @@ export async function startLocalGitLab() {
   }).trim();
   const filePath = (path: string) => {
     if (!/^[a-zA-Z0-9._/-]+$/.test(path) || path.includes('..') || path.startsWith('/')
-      || path.startsWith('.git')) {
+      || path.startsWith('.git') || path.split('/').includes('.git')) {
       throw new Error('Invalid fixture path');
     }
     return join(directory, path);

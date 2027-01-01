@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import Handlebars from 'handlebars';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import type { TemplateFormat } from '../types/index.js';
 
 const MAX_TEMPLATE_LENGTH = 65536;
@@ -9,6 +9,19 @@ const MAX_RENDERED_LENGTH = 1024 * 1024;
 Handlebars.registerHelper('json', (value: unknown) =>
   new Handlebars.SafeString(JSON.stringify(value) ?? 'null'),
 );
+
+// Renders a value as an indented YAML block starting on the next line, e.g.
+// `field: {{yaml value 4}}` -> `field:\n    key: value`. `value` undefined
+// renders as null so optional paths can use `(lookup ...)` safely.
+Handlebars.registerHelper('yaml', (value: unknown, ...args: unknown[]) => {
+  const indentArg = args.find(
+    (arg) => typeof arg === 'number' || (typeof arg === 'string' && arg.trim() !== ''),
+  );
+  const indent = Math.max(0, Math.floor(Number(indentArg ?? 0)) || 0);
+  const rendered = stringifyYaml(value === undefined ? null : value).replace(/\n$/, '');
+  const pad = ' '.repeat(indent);
+  return new Handlebars.SafeString(`\n${rendered.split('\n').map((line) => `${pad}${line}`).join('\n')}`);
+});
 
 function parseAsFormat(
   content: string,

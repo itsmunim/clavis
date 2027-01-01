@@ -7,6 +7,7 @@ import type {
   TenantKeyMaterialStore,
   WrappedDataKey,
 } from '../../types/index.js';
+import { platformRootKeyFingerprint } from './root-key.loader.js';
 
 const PROVIDER_NAME = 'local-wrapped';
 const WRAPPING_ALGORITHM = 'AES-256-GCM';
@@ -81,15 +82,37 @@ function assertTenantId(tenantId: string): void {
   }
 }
 
+export interface LocalWrappedProviderOptions {
+  nextRootKey?: Buffer | null;
+  activeRootKeyFingerprint?: () => Promise<string | null>;
+}
+
 export class LocalWrappedProvider implements KeyEncryptionProvider {
   readonly name = PROVIDER_NAME;
+  private readonly rootKeyCandidates: Array<{ key: Buffer; fingerprint: string }>;
 
   constructor(
     private readonly rootKey: Buffer,
     private readonly store: TenantKeyMaterialStore,
+    private readonly options: LocalWrappedProviderOptions = {},
   ) {
     if (!Buffer.isBuffer(this.rootKey) || this.rootKey.length !== KEY_BYTES) {
       throw new KeyProviderError('ROOT_KEY_INVALID', 'Platform root key must be 32 bytes');
+    }
+    this.rootKeyCandidates = [
+      { key: this.rootKey, fingerprint: platformRootKeyFingerprint(this.rootKey) },
+    ];
+    if (options.nextRootKey !== undefined && options.nextRootKey !== null) {
+      if (
+        !Buffer.isBuffer(options.nextRootKey) ||
+        options.nextRootKey.length !== KEY_BYTES
+      ) {
+        throw new KeyProviderError('ROOT_KEY_INVALID', 'Next platform root key must be 32 bytes');
+      }
+      this.rootKeyCandidates.push({
+        key: options.nextRootKey,
+        fingerprint: platformRootKeyFingerprint(options.nextRootKey),
+      });
     }
   }
 
@@ -102,8 +125,9 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
 
     const kek = randomBytes(KEY_BYTES);
     try {
+      const activeRootKey = await this.resolveActiveRootKey();
       const wrappedKeyMaterial = sealKey(
-        this.rootKey,
+        activeRootKey,
         kek,
         buildWrapAad('kek', input.tenantId, input.version),
       );
@@ -122,6 +146,7 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
     tenantId: string;
     kekVersion: number;
     plaintextDek: Buffer;
+    manager?: import('typeorm').EntityManager;
   }): Promise<WrappedDataKey> {
     assertTenantId(input.tenantId);
     assertPositiveVersion(input.kekVersion);
@@ -129,7 +154,12 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
       throw new KeyProviderError('INVALID_INPUT', 'DEK must be 32 bytes');
     }
 
-    const kek = await this.loadKek(input.tenantId, input.kekVersion, ['ACTIVE']);
+    const kek = await this.loadKek(
+      input.tenantId,
+      input.kekVersion,
+      ['ACTIVE'],
+      input.manager,
+    );
     try {
       const wrappedDek = sealKey(
         kek,
@@ -151,6 +181,7 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
     tenantId: string;
     kekVersion: number;
     wrappedDek: Buffer;
+    manager?: import('typeorm').EntityManager;
   }): Promise<Buffer> {
     assertTenantId(input.tenantId);
     assertPositiveVersion(input.kekVersion);
@@ -158,10 +189,12 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
       throw new KeyProviderError('KEY_MATERIAL_INVALID', 'Wrapped DEK is missing');
     }
 
-    const kek = await this.loadKek(input.tenantId, input.kekVersion, [
-      'ACTIVE',
-      'DECRYPT_ONLY',
-    ]);
+    const kek = await this.loadKek(
+      input.tenantId,
+      input.kekVersion,
+      ['ACTIVE', 'DECRYPT_ONLY'],
+      input.manager,
+    );
     try {
       const dek = openSealedKey(
         kek,
@@ -183,20 +216,53 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
     fromKekVersion: number;
     toKekVersion: number;
     wrappedDek: Buffer;
+    manager?: import('typeorm').EntityManager;
   }): Promise<WrappedDataKey> {
     const dek = await this.unwrapDataKey({
       tenantId: input.tenantId,
       kekVersion: input.fromKekVersion,
       wrappedDek: input.wrappedDek,
+      manager: input.manager,
     });
     try {
       return await this.wrapDataKey({
         tenantId: input.tenantId,
         kekVersion: input.toKekVersion,
         plaintextDek: dek,
+        manager: input.manager,
       });
     } finally {
       dek.fill(0);
+    }
+  }
+
+  async rewrapTenantKeyMaterial(input: {
+    tenantId: string;
+    version: number;
+    wrappedKeyMaterial: Buffer;
+    fromRootKey: Buffer;
+    toRootKey: Buffer;
+  }): Promise<Buffer> {
+    assertTenantId(input.tenantId);
+    assertPositiveVersion(input.version);
+    if (!Buffer.isBuffer(input.fromRootKey) || input.fromRootKey.length !== KEY_BYTES) {
+      throw new KeyProviderError('ROOT_KEY_INVALID', 'Current platform root key must be 32 bytes');
+    }
+    if (!Buffer.isBuffer(input.toRootKey) || input.toRootKey.length !== KEY_BYTES) {
+      throw new KeyProviderError('ROOT_KEY_INVALID', 'Next platform root key must be 32 bytes');
+    }
+    if (!Buffer.isBuffer(input.wrappedKeyMaterial) || input.wrappedKeyMaterial.length === 0) {
+      throw new KeyProviderError('KEY_MATERIAL_INVALID', 'Wrapped tenant key material is missing');
+    }
+    const aad = buildWrapAad('kek', input.tenantId, input.version);
+    const kek = openSealedKey(input.fromRootKey, input.wrappedKeyMaterial, aad);
+    try {
+      if (kek.length !== KEY_BYTES) {
+        throw new KeyProviderError('KEY_MATERIAL_INVALID', 'Unwrapped KEK has an invalid size');
+      }
+      return sealKey(input.toRootKey, kek, aad);
+    } finally {
+      kek.fill(0);
     }
   }
 
@@ -213,8 +279,9 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
     tenantId: string,
     version: number,
     allowedStatuses: KeyVersionStatus[],
+    manager?: import('typeorm').EntityManager,
   ): Promise<Buffer> {
-    const record = await this.store.getTenantKeyMaterial({ tenantId, version });
+    const record = await this.store.getTenantKeyMaterial({ tenantId, version, manager });
     if (!record) {
       throw new KeyProviderError('KEY_NOT_FOUND', 'Tenant key version was not found');
     }
@@ -240,15 +307,42 @@ export class LocalWrappedProvider implements KeyEncryptionProvider {
       );
     }
 
-    const kek = openSealedKey(
-      this.rootKey,
-      record.wrappedKeyMaterial,
-      buildWrapAad('kek', tenantId, version),
-    );
-    if (kek.length !== KEY_BYTES) {
-      kek.fill(0);
-      throw new KeyProviderError('KEY_MATERIAL_INVALID', 'Unwrapped KEK has an invalid size');
+    const aad = buildWrapAad('kek', tenantId, version);
+    let lastError: unknown;
+    for (const candidate of this.rootKeyCandidates) {
+      try {
+        const kek = openSealedKey(candidate.key, record.wrappedKeyMaterial, aad);
+        if (kek.length !== KEY_BYTES) {
+          kek.fill(0);
+          throw new KeyProviderError('KEY_MATERIAL_INVALID', 'Unwrapped KEK has an invalid size');
+        }
+        return kek;
+      } catch (error) {
+        lastError = error;
+      }
     }
-    return kek;
+    if (lastError instanceof KeyProviderError && lastError.code === 'KEY_MATERIAL_INVALID') {
+      throw lastError;
+    }
+    throw new KeyProviderError('UNWRAP_FAILED', 'Key material could not be unwrapped');
+  }
+
+  private async resolveActiveRootKey(): Promise<Buffer> {
+    const resolver = this.options.activeRootKeyFingerprint;
+    if (!resolver) {
+      return this.rootKey;
+    }
+    const fingerprint = await resolver();
+    if (!fingerprint) {
+      return this.rootKey;
+    }
+    const match = this.rootKeyCandidates.find((candidate) => candidate.fingerprint === fingerprint);
+    if (!match) {
+      throw new KeyProviderError(
+        'ROOT_KEY_MISMATCH',
+        'Configured platform root keys do not match the active root key',
+      );
+    }
+    return match.key;
   }
 }

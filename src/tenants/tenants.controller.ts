@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   HttpCode,
@@ -52,9 +53,22 @@ export class TenantsController {
   update(
     @Param('tenantId', ParseUUIDPipe) tenantId: string,
     @Body() dto: UpdateTenantDto,
+    @Query('skipTemplating') skipTemplating: string | undefined,
     @CurrentPrincipal() principal: AuthPrincipal,
     @RequestId() requestId: string | null,
   ): Promise<TenantResponse> {
-    return this.tenantsService.update(tenantId, dto, principal, requestId);
+    return this.tenantsService.update(tenantId, dto, principal, requestId, skipTemplating);
+  }
+
+  @Delete(':tenantId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequireScopes(SCOPES.TENANT_DELETE)
+  async delete(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Query('confirm') confirm: string | undefined,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @RequestId() requestId: string | null,
+  ): Promise<void> {
+    await this.tenantsService.delete(tenantId, confirm, principal, requestId);
   }
 }

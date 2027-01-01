@@ -50,12 +50,4 @@ export class CreateGitDestinationDto {
   @MinLength(1)
   @MaxLength(4096)
   accessToken!: string;
-
-  @IsOptional()
-  @IsIn(['DIRECT_COMMIT', 'PULL_REQUEST', 'MERGE_REQUEST'])
-  syncMode?: 'DIRECT_COMMIT' | 'PULL_REQUEST' | 'MERGE_REQUEST';
-
-  @IsOptional()
-  @IsIn(['DELETE', 'TOMBSTONE'])
-  deletionPolicy?: 'DELETE' | 'TOMBSTONE';
 }

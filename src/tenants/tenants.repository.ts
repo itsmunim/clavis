@@ -14,6 +14,18 @@ export class TenantsRepository {
     return this.repo(manager).findOne({ where: { id } });
   }
 
+  async findByIdForUpdate(id: string, manager: EntityManager): Promise<TenantEntity | null> {
+    return this.repo(manager)
+      .createQueryBuilder('tenant')
+      .setLock('pessimistic_write')
+      .where('tenant.id = :id', { id })
+      .getOne();
+  }
+
+  async delete(id: string, manager: EntityManager): Promise<void> {
+    await this.repo(manager).delete({ id });
+  }
+
   async findByName(name: string, manager?: EntityManager): Promise<TenantEntity | null> {
     return this.repo(manager).findOne({ where: { name } });
   }

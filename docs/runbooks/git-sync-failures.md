@@ -30,7 +30,7 @@
    - `INVALID_PROJECTION_PATH` / `TEMPLATE_*`: fix the secret group
      `syncLocation`, destination `basePath`, or `outputTemplate`.
    - `INVALID_RENDERED_OUTPUT`: the template produced JSON/YAML missing required
-     `EncryptedSecretGroup` or tombstone fields.
+     `EncryptedSecretGroup` or `EncryptedTenant` fields.
    - `REMOTE_UNAVAILABLE` / `REMOTE_ERROR`: provider outage; retry later.
    - `CREDENTIAL_UNAVAILABLE`: `GIT_CREDENTIAL_ENCRYPTION_KEY_FILE` is missing or
      unreadable, or the encrypted credential cannot be decrypted.

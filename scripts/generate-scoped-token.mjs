@@ -21,6 +21,7 @@ const KNOWN_SCOPES = new Set([
   'tenant-key:rotate',
   'tenant-key:rewrap',
   'tenant-key:retire',
+  'platform-key:rotate',
   'git-destination:manage',
   'template:manage',
   'client:manage',

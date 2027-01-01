@@ -154,7 +154,7 @@ export class RotationService {
         const remaining: Array<{ count: string }> = await manager.query(
           `SELECT count(*)::text AS count
              FROM secret_groups
-            WHERE tenant_id = $1 AND status IN ('ACTIVE', 'DELETED') AND kek_version <> $2`,
+            WHERE tenant_id = $1 AND status = 'ACTIVE' AND kek_version <> $2`,
           [tenantId, nextVersion],
         );
         const rewrapRequired = Number(remaining[0]?.count ?? '0') > 0;
@@ -462,7 +462,7 @@ export class RotationService {
     const groups: Array<{ id: string; kek_version: number }> = await manager.query(
       `SELECT id, kek_version
          FROM secret_groups
-        WHERE tenant_id = $1 AND status IN ('ACTIVE', 'DELETED') AND kek_version <> $2
+        WHERE tenant_id = $1 AND status = 'ACTIVE' AND kek_version <> $2
         ORDER BY id`,
       [input.tenantId, input.targetKekVersion],
     );

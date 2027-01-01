@@ -80,4 +80,47 @@ describe('GitCredentialCryptoService', () => {
       }),
     ).toThrow();
   });
-});
+
+  it('accepts hex and raw key files and rejects unreadable or empty files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'clavis-git-formats-'));
+    dirs.push(dir);
+    const hexFile = join(dir, 'hex-key');
+    writeFileSync(hexFile, Buffer.alloc(32, 5).toString('hex'));
+    const fromHex = new GitCredentialCryptoService({
+      gitCredentialEncryptionKeyFile: hexFile,
+    } as AppConfigService);
+    const encrypted = fromHex.encrypt({
+      destinationId: 'd1',
+      provider: 'GITHUB',
+      credential: 'secret',
+    });
+    expect(
+      fromHex.decrypt({ destinationId: 'd1', provider: 'GITHUB', ...encrypted }),
+    ).toBe('secret');
+
+    const rawFile = join(dir, 'raw-key');
+    writeFileSync(rawFile, Buffer.alloc(32, 9));
+    const fromRaw = new GitCredentialCryptoService({
+      gitCredentialEncryptionKeyFile: rawFile,
+    } as AppConfigService);
+    expect(() =>
+      fromRaw.encrypt({ destinationId: 'd1', provider: 'GITHUB', credential: 'secret' }),
+    ).not.toThrow();
+
+    const missingFile = new GitCredentialCryptoService({
+      gitCredentialEncryptionKeyFile: join(dir, 'missing-key'),
+    } as AppConfigService);
+    expect(() =>
+      missingFile.encrypt({ destinationId: 'd1', provider: 'GITHUB', credential: 'x' }),
+    ).toThrow('Git credential encryption key file could not be read');
+
+    const emptyFile = join(dir, 'empty-key');
+    writeFileSync(emptyFile, '');
+    const empty = new GitCredentialCryptoService({
+      gitCredentialEncryptionKeyFile: emptyFile,
+    } as AppConfigService);
+    expect(() =>
+      empty.encrypt({ destinationId: 'd1', provider: 'GITHUB', credential: 'x' }),
+    ).toThrow('Git credential encryption key file has an invalid size');
+  });
+})

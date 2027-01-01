@@ -1,6 +1,9 @@
+import type { EntityManager } from 'typeorm';
+
 export type KeyProviderErrorCode =
   | 'ROOT_KEY_UNREADABLE'
   | 'ROOT_KEY_INVALID'
+  | 'ROOT_KEY_MISMATCH'
   | 'KEY_NOT_FOUND'
   | 'KEY_NOT_USABLE'
   | 'KEY_MATERIAL_INVALID'
@@ -61,7 +64,11 @@ export interface TenantKeyMaterialStore {
   getTenantKeyMaterial(input: {
     tenantId: string;
     version: number;
+    manager?: EntityManager;
   }): Promise<TenantKeyMaterialRecord | null>;
+
+  /** Fingerprint of the active platform root key, or null before the first root-key rotation. */
+  getActiveRootKeyFingerprint?(): Promise<string | null>;
 }
 
 export interface KeyEncryptionProvider {
@@ -73,12 +80,14 @@ export interface KeyEncryptionProvider {
     tenantId: string;
     kekVersion: number;
     plaintextDek: Buffer;
+    manager?: EntityManager;
   }): Promise<WrappedDataKey>;
 
   unwrapDataKey(input: {
     tenantId: string;
     kekVersion: number;
     wrappedDek: Buffer;
+    manager?: EntityManager;
   }): Promise<Buffer>;
 
   rewrapDataKey(input: {
@@ -86,7 +95,16 @@ export interface KeyEncryptionProvider {
     fromKekVersion: number;
     toKekVersion: number;
     wrappedDek: Buffer;
+    manager?: EntityManager;
   }): Promise<WrappedDataKey>;
+
+  rewrapTenantKeyMaterial?(input: {
+    tenantId: string;
+    version: number;
+    wrappedKeyMaterial: Buffer;
+    fromRootKey: Buffer;
+    toRootKey: Buffer;
+  }): Promise<Buffer>;
 
   disableTenantKey(input: { tenantId: string; version: number }): Promise<void>;
 

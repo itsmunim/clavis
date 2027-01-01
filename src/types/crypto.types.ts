@@ -1,3 +1,5 @@
+import type { EntityManager } from 'typeorm';
+
 export type CryptoErrorCode =
   | 'INVALID_PAYLOAD'
   | 'INVALID_INPUT'
@@ -34,6 +36,7 @@ export interface EncryptPayloadInput {
   payloadVersion: number;
   kekVersion: number;
   payload: Record<string, unknown>;
+  manager?: EntityManager;
 }
 
 export interface DecryptPayloadInput {
@@ -41,4 +44,5 @@ export interface DecryptPayloadInput {
   secretGroupId: string;
   payloadVersion: number;
   encryptedPayload: EncryptedPayload;
+  manager?: EntityManager;
 }

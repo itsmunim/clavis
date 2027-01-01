@@ -1,8 +1,4 @@
-import type {
-  GitDeletionPolicy,
-  GitProviderName,
-  GitSyncMode,
-} from './git-destinations.types.js';
+import type { GitProviderName } from './git-destinations.types.js';
 
 export interface GitDestinationRuntimeConfig {
   destinationId: string;
@@ -13,8 +9,6 @@ export interface GitDestinationRuntimeConfig {
   apiBaseUrl: string | null;
   branch: string;
   basePath: string;
-  syncMode: GitSyncMode;
-  deletionPolicy: GitDeletionPolicy;
   credential: string;
 }
 
@@ -41,6 +35,8 @@ export interface GitFileChange {
   path: string;
   /** File content, or null to delete the file. */
   content: string | null;
+  /** Remote state captured by the pre-write read, to avoid a second read in providers. */
+  existing?: GitRemoteFile;
 }
 
 export interface GitCommitFilesResult {
@@ -87,18 +83,6 @@ export interface GitLabFileResponse {
   encoding?: string;
   blob_id?: string;
   last_commit_id?: string;
-}
-
-export interface TombstoneDocument {
-  apiVersion: 'clavis.io/v1';
-  kind: 'EncryptedSecretGroupTombstone';
-  metadata: {
-    tenantId: string;
-    secretGroupId: string;
-    name: string;
-    revision: number;
-    deletedAt: string | null;
-  };
 }
 
 export interface ProjectionTenant {

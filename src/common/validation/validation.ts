@@ -93,6 +93,19 @@ export function validateTags(value: unknown): string[] {
   return tags;
 }
 
+export function validateSecretKey(key: unknown): string {
+  if (
+    typeof key !== 'string' ||
+    !KUBERNETES_SECRET_KEY_PATTERN.test(key) ||
+    key.length > MAX_SECRET_KEY_LENGTH ||
+    key === '.' ||
+    key === '..'
+  ) {
+    throw new BadRequestException(`invalid secret data key: ${String(key)}`);
+  }
+  return key;
+}
+
 export function validateSecretData(value: unknown): Record<string, string> {
   if (!isPlainObject(value)) {
     throw new BadRequestException('data must be a JSON object of string values');
@@ -104,14 +117,7 @@ export function validateSecretData(value: unknown): Record<string, string> {
   let totalBytes = 0;
   const data: Record<string, string> = {};
   for (const [key, rawValue] of entries) {
-    if (
-      !KUBERNETES_SECRET_KEY_PATTERN.test(key) ||
-      key.length > MAX_SECRET_KEY_LENGTH ||
-      key === '.' ||
-      key === '..'
-    ) {
-      throw new BadRequestException(`invalid secret data key: ${key}`);
-    }
+    validateSecretKey(key);
     if (typeof rawValue !== 'string') {
       throw new BadRequestException(`secret data value for ${key} must be a string`);
     }

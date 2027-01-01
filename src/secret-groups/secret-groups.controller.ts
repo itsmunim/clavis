@@ -19,6 +19,7 @@ import { CurrentPrincipal, RequestId } from '../auth/decorators/current-principa
 import { RequireScopes } from '../auth/decorators/require-scopes.decorator.js';
 import type {
   AuthPrincipal,
+  SecretGroupKeyMutationResponse,
   SecretGroupListResponse,
   SecretGroupResponse,
 } from '../types/index.js';
@@ -30,6 +31,7 @@ import {
   ListSecretGroupsQueryDto,
 } from './dto/list-secret-groups.query.dto.js';
 import { ReplaceSecretGroupPayloadDto } from './dto/replace-secret-group-payload.dto.js';
+import { SetSecretKeyDto } from './dto/set-secret-key.dto.js';
 import { UpdateSecretGroupMetadataDto } from './dto/update-secret-group-metadata.dto.js';
 import { SecretGroupsService } from './secret-groups.service.js';
 
@@ -88,6 +90,66 @@ export class SecretGroupsController {
       dto,
       principal,
       ifMatchHeader,
+      requestId,
+    );
+  }
+
+  @Get(':secretGroupId/keys/:key')
+  @RequireScopes(SCOPES.SECRET_GROUP_KEY_READ)
+  async getKey(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @Param('key') key: string,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @RequestId() requestId: string | null,
+    @Res() response: Response,
+  ): Promise<void> {
+    const result = await this.secretGroupsService.getKey(
+      tenantId,
+      secretGroupId,
+      key,
+      principal,
+      requestId,
+    );
+    response.setHeader('Cache-Control', 'no-store');
+    response.status(HttpStatus.OK).type('application/json; charset=utf-8').json(result);
+  }
+
+  @Put(':secretGroupId/keys/:key')
+  @RequireScopes(SCOPES.SECRET_GROUP_KEY_WRITE)
+  setKey(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @Param('key') key: string,
+    @Body() dto: SetSecretKeyDto,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @RequestId() requestId: string | null,
+  ): Promise<SecretGroupKeyMutationResponse> {
+    return this.secretGroupsService.setKey(
+      tenantId,
+      secretGroupId,
+      key,
+      dto.value,
+      principal,
+      requestId,
+    );
+  }
+
+  @Delete(':secretGroupId/keys/:key')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequireScopes(SCOPES.SECRET_GROUP_KEY_WRITE)
+  async deleteKey(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Param('secretGroupId', ParseUUIDPipe) secretGroupId: string,
+    @Param('key') key: string,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @RequestId() requestId: string | null,
+  ): Promise<void> {
+    await this.secretGroupsService.deleteKey(
+      tenantId,
+      secretGroupId,
+      key,
+      principal,
       requestId,
     );
   }

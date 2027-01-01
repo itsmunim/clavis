@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   InMemoryTenantKeyMaterialStore,
   createTenantKeyInStore,
@@ -189,5 +189,112 @@ describe('LocalWrappedProvider', () => {
   it('reports health and allows local disable no-op', async () => {
     await expect(provider.healthCheck()).resolves.toEqual({ ok: true });
     await expect(provider.disableTenantKey({ tenantId, version: 1 })).resolves.toBeUndefined();
+  });
+});
+
+describe('LocalWrappedProvider platform root key rotation', () => {
+  const tenantId = 'tenant-a';
+
+  it('rewraps tenant key material from an old root key to a new root key', async () => {
+    const store = new InMemoryTenantKeyMaterialStore();
+    const oldRootKey = randomBytes(32);
+    const newRootKey = randomBytes(32);
+    const oldProvider = new LocalWrappedProvider(oldRootKey, store);
+    const created = await createTenantKeyInStore(oldProvider, store, tenantId, 1);
+
+    const rewrapped = await oldProvider.rewrapTenantKeyMaterial({
+      tenantId,
+      version: 1,
+      wrappedKeyMaterial: created.wrappedKeyMaterial!,
+      fromRootKey: oldRootKey,
+      toRootKey: newRootKey,
+    });
+    expect(rewrapped.equals(created.wrappedKeyMaterial!)).toBe(false);
+    store.put(tenantId, 1, {
+      provider: 'local-wrapped',
+      providerKeyId: null,
+      wrappedKeyMaterial: rewrapped,
+      wrappingAlgorithm: 'AES-256-GCM',
+      status: 'ACTIVE',
+    });
+
+    const newProvider = new LocalWrappedProvider(newRootKey, store);
+    const dek = randomBytes(32);
+    const wrapped = await newProvider.wrapDataKey({ tenantId, kekVersion: 1, plaintextDek: dek });
+    await expect(
+      newProvider.unwrapDataKey({ tenantId, kekVersion: 1, wrappedDek: wrapped.wrappedDek }),
+    ).resolves.toEqual(dek);
+    await expect(
+      oldProvider.unwrapDataKey({ tenantId, kekVersion: 1, wrappedDek: wrapped.wrappedDek }),
+    ).rejects.toMatchObject({ code: 'UNWRAP_FAILED' });
+
+    await expect(
+      oldProvider.rewrapTenantKeyMaterial({
+        tenantId,
+        version: 1,
+        wrappedKeyMaterial: created.wrappedKeyMaterial!,
+        fromRootKey: randomBytes(32),
+        toRootKey: newRootKey,
+      }),
+    ).rejects.toMatchObject({ code: 'UNWRAP_FAILED' });
+  });
+
+  it('tries configured root key candidates and uses the active fingerprint for new tenant KEKs', async () => {
+    const store = new InMemoryTenantKeyMaterialStore();
+    const oldRootKey = randomBytes(32);
+    const newRootKey = randomBytes(32);
+    const oldProvider = new LocalWrappedProvider(oldRootKey, store);
+    await createTenantKeyInStore(oldProvider, store, tenantId, 1);
+    const newFingerprint = createHash('sha256').update(newRootKey).digest('hex');
+    const multiProvider = new LocalWrappedProvider(oldRootKey, store, {
+      nextRootKey: newRootKey,
+      activeRootKeyFingerprint: async () => newFingerprint,
+    });
+
+    const dek = randomBytes(32);
+    const wrappedWithOld = await multiProvider.wrapDataKey({
+      tenantId,
+      kekVersion: 1,
+      plaintextDek: dek,
+    });
+    await expect(
+      multiProvider.unwrapDataKey({
+        tenantId,
+        kekVersion: 1,
+        wrappedDek: wrappedWithOld.wrappedDek,
+      }),
+    ).resolves.toEqual(dek);
+
+    const newTenantKey = await multiProvider.createTenantKey({ tenantId: 'tenant-b', version: 1 });
+    store.put('tenant-b', 1, {
+      provider: newTenantKey.provider,
+      providerKeyId: newTenantKey.providerKeyId,
+      wrappedKeyMaterial: newTenantKey.wrappedKeyMaterial,
+      wrappingAlgorithm: newTenantKey.wrappingAlgorithm,
+      status: 'ACTIVE',
+    });
+    const newOnly = new LocalWrappedProvider(newRootKey, store);
+    const wrappedWithNew = await newOnly.wrapDataKey({
+      tenantId: 'tenant-b',
+      kekVersion: 1,
+      plaintextDek: dek,
+    });
+    await expect(
+      newOnly.unwrapDataKey({ tenantId: 'tenant-b', kekVersion: 1, wrappedDek: wrappedWithNew.wrappedDek }),
+    ).resolves.toEqual(dek);
+    await expect(
+      oldProvider.wrapDataKey({ tenantId: 'tenant-b', kekVersion: 1, plaintextDek: dek }),
+    ).rejects.toMatchObject({ code: 'UNWRAP_FAILED' });
+  });
+
+  it('rejects a configured active fingerprint that matches neither root key', async () => {
+    const store = new InMemoryTenantKeyMaterialStore();
+    const provider = new LocalWrappedProvider(randomBytes(32), store, {
+      nextRootKey: randomBytes(32),
+      activeRootKeyFingerprint: async () => '0'.repeat(64),
+    });
+    await expect(provider.createTenantKey({ tenantId, version: 1 })).rejects.toMatchObject({
+      code: 'ROOT_KEY_MISMATCH',
+    });
   });
 });

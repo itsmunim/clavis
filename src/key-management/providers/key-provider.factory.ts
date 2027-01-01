@@ -7,5 +7,15 @@ export function createKeyEncryptionProvider(
   config: AppConfigService,
   store: TenantKeyMaterialStore,
 ): KeyEncryptionProvider {
-  return new LocalWrappedProvider(loadRootKeyFromFile(config.platformRootKeyFile), store);
+  const rootKey = loadRootKeyFromFile(config.platformRootKeyFile);
+  const nextRootKey = config.platformRootKeyFileNew
+    ? loadRootKeyFromFile(config.platformRootKeyFileNew)
+    : null;
+  const activeRootKeyFingerprint = store.getActiveRootKeyFingerprint
+    ? () => store.getActiveRootKeyFingerprint!()
+    : undefined;
+  return new LocalWrappedProvider(rootKey, store, {
+    nextRootKey,
+    activeRootKeyFingerprint,
+  });
 }

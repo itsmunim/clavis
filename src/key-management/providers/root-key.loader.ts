@@ -1,8 +1,13 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { KeyProviderError } from '../key-provider.error.js';
 
 const ROOT_KEY_BYTES = 32;
 const MAX_ROOT_KEY_FILE_BYTES = 1024;
+
+export function platformRootKeyFingerprint(rootKey: Buffer): string {
+  return createHash('sha256').update(rootKey).digest('hex');
+}
 
 export function loadRootKeyFromFile(filePath: string): Buffer {
   let raw: Buffer;

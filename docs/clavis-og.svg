@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="logoBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07111f"/>
+      <stop offset="1" stop-color="#0f766e"/>
+    </linearGradient>
+    <linearGradient id="logoKey" gradientUnits="userSpaceOnUse" x1="30" y1="35" x2="115" y2="90">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#99f6e4"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="630" fill="#f6f9f8"/>
+  <rect width="1200" height="8" fill="#0f766e"/>
+
+  <g transform="translate(72 62) scale(0.75)">
+    <rect width="128" height="128" rx="30" fill="url(#logoBg)"/>
+    <path d="M53.66 45.35 A 22 22 0 1 0 63.79 67.06" fill="none" stroke="url(#logoKey)" stroke-width="12" stroke-linecap="round"/>
+    <path d="M64 67h50" fill="none" stroke="url(#logoKey)" stroke-width="11" stroke-linecap="round"/>
+    <path d="M95 67v15M110 67v10" fill="none" stroke="url(#logoKey)" stroke-width="10.5" stroke-linecap="round"/>
+  </g>
+
+  <text x="194" y="112" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="44" font-weight="700" fill="#10201e">Clavis</text>
+  <text x="195" y="148" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="23" fill="#556663">Open source secret manager</text>
+
+  <text x="72" y="312" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="54" font-weight="700" fill="#10201e">Secrets managed in one place,</text>
+  <text x="72" y="380" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="54" font-weight="700" fill="#10201e">delivered where they run.</text>
+
+  <line x1="72" y1="432" x2="1128" y2="432" stroke="#d9e4e1" stroke-width="2"/>
+
+  <text x="72" y="486" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="25" fill="#556663">PostgreSQL encrypted store &#183; GitOps delivery &#183; render-only nodes</text>
+  <text x="72" y="530" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="23" fill="#556663">Kubernetes &#183; VMs &#183; CI pipelines &#183; runtime API</text>
+
+  <text x="1128" y="584" text-anchor="end" font-family="Menlo, Monaco, Consolas, monospace" font-size="21" fill="#0f766e">itsmunim.github.io/clavis</text>
+</svg>

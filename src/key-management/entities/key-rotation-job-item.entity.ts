@@ -55,7 +55,7 @@ export class KeyRotationJobItemEntity {
 
   @ForeignKey(() => SecretGroupEntity, 'id', {
     name: 'key_rotation_job_items_secret_group_id_fkey',
-    onDelete: 'RESTRICT',
+    onDelete: 'CASCADE',
   })
   @Column({ type: 'uuid', name: 'secret_group_id' })
   secretGroupId!: string;

@@ -152,5 +152,17 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ ...baseEnv, ROLE: 'unknown' })).toThrow(/ROLE/);
     expect(() => validateEnv({ ...baseEnv, ROLE: 'render' })).toThrow(/ROLE/);
     expect(() => validateEnv({ ...baseEnv, PORT: '99999' })).toThrow(/PORT/);
+    expect(() => validateEnv({ ...baseEnv, DATABASE_SSL: 'maybe' })).toThrow(/DATABASE_SSL/);
+    expect(() => validateEnv({ ...baseEnv, DATABASE_POOL_MAX: 'many' })).toThrow(/DATABASE_POOL_MAX/);
+  });
+
+  it('accepts actual boolean values for boolean settings', () => {
+    const env = validateEnv({
+      ...baseEnv,
+      DATABASE_SSL: true,
+      RATE_LIMIT_ENABLED: false,
+    });
+    expect(env.DATABASE_SSL).toBe(true);
+    expect(env.RATE_LIMIT_ENABLED).toBe(false);
   });
 });

@@ -6,7 +6,7 @@ export interface EncryptedTenantKeyVersion {
   version: number;
   status: KeyVersionStatus;
   provider: string;
-  providerKeyId: string | null;
+  providerKeyId?: string | null;
   wrappingAlgorithm: string;
   wrappedKeyMaterial: string;
   createdAt?: string;
@@ -70,5 +70,11 @@ export interface EncryptedSecretGroupConfig {
 export interface RenderKubernetesSecretResult {
   format: 'json' | 'yaml';
   manifest: Record<string, unknown>;
+  yaml?: string;
+}
+
+export interface RenderSecretGroupResult {
+  format: 'json' | 'yaml';
+  body: unknown;
   yaml?: string;
 }

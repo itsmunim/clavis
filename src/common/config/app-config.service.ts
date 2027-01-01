@@ -50,6 +50,10 @@ export class AppConfigService {
     return this.get('PLATFORM_ROOT_KEY_FILE');
   }
 
+  get platformRootKeyFileNew(): string | undefined {
+    return this.config.get<string>('PLATFORM_ROOT_KEY_FILE_NEW');
+  }
+
   get tokenSigningKeyFile(): string | undefined {
     return this.config.get<string>('TOKEN_SIGNING_KEY_FILE');
   }

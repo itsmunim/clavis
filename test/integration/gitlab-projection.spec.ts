@@ -103,7 +103,7 @@ describe('GitLab GitOps round trip (integration)', () => {
       .set('Authorization', auth).set('Idempotency-Key', randomUUID())
       .send({ provider: 'GITLAB', displayName: 'fixture', repositoryOwnerOrGroup: 'fixture',
         repositoryName: 'state', repositoryId: '123', apiBaseUrl: gitlab.url,
-        branch: gitlab.branch, accessToken: gitlab.token, deletionPolicy: 'DELETE' })
+        branch: gitlab.branch, accessToken: gitlab.token })
       .expect(201);
     await request(api.getHttpServer()).post(`/api/v1/git-destinations/${destination.body.id}/test`)
       .set('Authorization', auth).send({}).expect(200);

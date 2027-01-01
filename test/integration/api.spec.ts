@@ -84,11 +84,14 @@ describe('Tenant and secret-group API (integration)', () => {
         'tenant:create',
         'tenant:read',
         'tenant:update',
+        'tenant:delete',
         'secret-group:create',
         'secret-group:read-metadata',
         'secret-group:update',
         'secret-group:delete',
         'secret-group:read-plaintext',
+        'secret-group:key:read',
+        'secret-group:key:write',
       ],
       tenants,
     });
@@ -290,7 +293,107 @@ describe('Tenant and secret-group API (integration)', () => {
       .expect(422);
   });
 
-  it('soft-deletes a secret group', async () => {
+  it('reads, sets, and deletes individual keys with dedicated scopes', async () => {
+    const readToken = await signAccessToken(tokenKeys.privateKey, {
+      scopes: ['secret-group:key:read'],
+      tenants: ['*'],
+    });
+    const writeToken = await signAccessToken(tokenKeys.privateKey, {
+      scopes: ['secret-group:key:write'],
+      tenants: ['*'],
+    });
+
+    await api()
+      .get(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}/keys/password`)
+      .set('Authorization', `Bearer ${writeToken}`)
+      .expect(403);
+
+    const read = await api()
+      .get(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}/keys/password`)
+      .set('Authorization', `Bearer ${readToken}`)
+      .expect(200);
+    expect(read.headers['cache-control']).toBe('no-store');
+    expect(read.body).toMatchObject({ key: 'password', value: 'next' });
+
+    await api()
+      .put(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}/keys/username`)
+      .set('Authorization', `Bearer ${readToken}`)
+      .send({ value: 'updated' })
+      .expect(403);
+
+    const set = await api()
+      .put(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}/keys/username`)
+      .set('Authorization', `Bearer ${writeToken}`)
+      .send({ value: 'updated' })
+      .expect(200);
+    expect(set.body.key).toBe('username');
+    const afterSet = await api()
+      .get(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}/keys/username`)
+      .set('Authorization', `Bearer ${readToken}`)
+      .expect(200);
+    expect(afterSet.body.value).toBe('updated');
+    expect(afterSet.body.revision).toBe(set.body.revision);
+    expect(afterSet.body.rowVersion).toBe(set.body.rowVersion);
+
+    const replay = await api()
+      .put(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}/keys/username`)
+      .set('Authorization', `Bearer ${writeToken}`)
+      .send({ value: 'updated' })
+      .expect(200);
+    expect(replay.body).toEqual(set.body);
+
+    await api()
+      .delete(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}/keys/password`)
+      .set('Authorization', `Bearer ${writeToken}`)
+      .expect(204);
+    await api()
+      .get(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}/keys/password`)
+      .set('Authorization', `Bearer ${readToken}`)
+      .expect(404);
+    await api()
+      .delete(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}/keys/password`)
+      .set('Authorization', `Bearer ${writeToken}`)
+      .expect(404);
+
+    const audit: { operation: string }[] = await migrationDataSource.query(
+      `SELECT operation FROM audit_events WHERE tenant_id = $1`,
+      [tenantId],
+    );
+    expect(audit.map((row) => row.operation)).toEqual(
+      expect.arrayContaining([
+        'secret_group.key_read',
+        'secret_group.key_set',
+        'secret_group.key_deleted',
+      ]),
+    );
+  });
+
+  it('hard-deletes a secret group', async () => {
+    const jobs: Array<{ id: string }> = await migrationDataSource.query(
+      `INSERT INTO key_rotation_jobs (tenant_id, target_kek_version, status)
+       VALUES ($1, 1, 'QUEUED') RETURNING id`,
+      [tenantId],
+    );
+    const jobId = jobs[0]!.id;
+    await migrationDataSource.query(
+      `INSERT INTO key_rotation_job_items
+         (job_id, tenant_id, secret_group_id, source_kek_version, target_kek_version, status)
+       VALUES ($1, $2, $3, 1, 1, 'RUNNING')`,
+      [jobId, tenantId, secretGroupId],
+    );
+    await api()
+      .delete(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+    await migrationDataSource.query(
+      `UPDATE key_rotation_job_items SET status = 'SUCCEEDED' WHERE job_id = $1`,
+      [jobId],
+    );
+    await migrationDataSource.query(
+      `UPDATE key_rotation_jobs SET status = 'COMPLETED', completed_at = now() WHERE id = $1`,
+      [jobId],
+    );
+
     await api()
       .delete(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}`)
       .set('Authorization', `Bearer ${token}`)
@@ -300,11 +403,120 @@ describe('Tenant and secret-group API (integration)', () => {
       .get(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}`)
       .set('Authorization', `Bearer ${token}`)
       .expect(404);
+    await api()
+      .delete(`/api/v1/tenants/${tenantId}/secret-groups/${secretGroupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(404);
 
-    const rows: { status: string }[] = await migrationDataSource.query(
-      `SELECT status FROM secret_groups WHERE id = $1`,
+    const rows = await migrationDataSource.query(
+      `SELECT id FROM secret_groups WHERE id = $1`,
       [secretGroupId],
     );
-    expect(rows[0]?.status).toBe('DELETED');
+    expect(rows).toEqual([]);
+  });
+
+  it('permanently deletes a tenant with confirmation and retains audit', async () => {
+    const disposable = await api()
+      .post('/api/v1/tenants')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'tenant-disposable')
+      .send({ name: 'disposable' })
+      .expect(201);
+    const disposableId = disposable.body.id as string;
+    const disposableGroup = await api()
+      .post(`/api/v1/tenants/${disposableId}/secret-groups`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'temp-group', data: { token: 'temp' } })
+      .expect(201);
+    const disposableGroupId = disposableGroup.body.id as string;
+
+    await api()
+      .delete(`/api/v1/tenants/${disposableId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(400);
+    await api()
+      .delete(`/api/v1/tenants/${disposableId}?confirm=wrong-name`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(400);
+
+    const readOnlyToken = await signAccessToken(tokenKeys.privateKey, {
+      scopes: ['tenant:read'],
+      tenants: ['*'],
+    });
+    await api()
+      .delete(`/api/v1/tenants/${disposableId}?confirm=disposable`)
+      .set('Authorization', `Bearer ${readOnlyToken}`)
+      .expect(403);
+
+    await migrationDataSource.query(
+      `INSERT INTO key_rotation_jobs (tenant_id, target_kek_version, status)
+       VALUES ($1, 1, 'RUNNING')`,
+      [disposableId],
+    );
+    await api()
+      .delete(`/api/v1/tenants/${disposableId}?confirm=disposable`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+    await migrationDataSource.query(
+      `UPDATE key_rotation_jobs SET status = 'COMPLETED', completed_at = now() WHERE tenant_id = $1`,
+      [disposableId],
+    );
+    await migrationDataSource.query(
+      `INSERT INTO key_rotation_jobs (tenant_id, target_kek_version, status)
+       VALUES ($1, 1, 'QUEUED')`,
+      [disposableId],
+    );
+
+    await api()
+      .delete(`/api/v1/tenants/${disposableId}?confirm=disposable`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(204);
+
+    await api()
+      .get(`/api/v1/tenants/${disposableId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(404);
+    await api()
+      .get(`/api/v1/tenants/${disposableId}/secret-groups/${disposableGroupId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(404);
+    await api()
+      .delete(`/api/v1/tenants/${disposableId}?confirm=disposable`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(404);
+
+    const tenants = await migrationDataSource.query(
+      `SELECT id FROM tenants WHERE id = $1`,
+      [disposableId],
+    );
+    expect(tenants).toEqual([]);
+    const groups = await migrationDataSource.query(
+      `SELECT id FROM secret_groups WHERE id = $1`,
+      [disposableGroupId],
+    );
+    expect(groups).toEqual([]);
+    const keys = await migrationDataSource.query(
+      `SELECT id FROM tenant_key_versions WHERE tenant_id = $1`,
+      [disposableId],
+    );
+    expect(keys).toEqual([]);
+    const jobs = await migrationDataSource.query(
+      `SELECT id FROM key_rotation_jobs WHERE tenant_id = $1`,
+      [disposableId],
+    );
+    expect(jobs).toEqual([]);
+    const audits: { operation: string }[] = await migrationDataSource.query(
+      `SELECT operation FROM audit_events WHERE tenant_id = $1`,
+      [disposableId],
+    );
+    expect(audits.map((row) => row.operation)).toContain('tenant.deleted');
+
+    const recreated = await api()
+      .post('/api/v1/tenants')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'tenant-disposable-recreated')
+      .send({ name: 'disposable' })
+      .expect(201);
+    expect(recreated.body.id).not.toBe(disposableId);
   });
 });

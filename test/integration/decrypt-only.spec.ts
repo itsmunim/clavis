@@ -24,6 +24,96 @@ import {
 import { signAccessToken, writeTokenKeyFiles } from '../helpers/token-keys.js';
 import type { TokenKeyFiles } from '../helpers/token-keys.js';
 
+
+async function buildGitDocuments(
+  tenantName: string,
+  groupName: string,
+  payload: Record<string, string>,
+): Promise<{ tenantDoc: Record<string, unknown>; groupDoc: Record<string, unknown> }> {
+  const tenantId = randomUUID();
+  const secretGroupId = randomUUID();
+  const rootKey = Buffer.alloc(32, 7);
+  const store = new InMemoryTenantKeyMaterialStore();
+  const provider = new LocalWrappedProvider(rootKey, store);
+  const keyRecord = await createTenantKeyInStore(provider, store, tenantId, 1);
+  const crypto = new PayloadCryptoService(provider);
+  const encrypted = await crypto.encrypt({
+    tenantId,
+    secretGroupId,
+    payloadVersion: 1,
+    kekVersion: 1,
+    payload,
+  });
+  const now = new Date();
+  const tenant: TenantEntity = {
+    id: tenantId,
+    gitDestinationId: null,
+    name: tenantName,
+    status: 'ACTIVE',
+    activeKekVersion: 1,
+    syncLocation: `tenants/${tenantId}`,
+    syncFileExtension: 'yaml',
+    fileName: null,
+    outputTemplateName: null,
+    skipTemplating: false,
+    lastPublishedPath: null,
+    metadata: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+  const keyVersion: TenantKeyVersionEntity = {
+    id: randomUUID(),
+    tenantId,
+    version: 1,
+    provider: keyRecord.provider,
+    providerKeyId: keyRecord.providerKeyId,
+    wrappedKeyMaterial: keyRecord.wrappedKeyMaterial,
+    wrappingAlgorithm: keyRecord.wrappingAlgorithm,
+    status: 'ACTIVE',
+    createdAt: now,
+    activatedAt: now,
+    retiredAt: null,
+    createdBy: 'decrypt-only-test',
+  };
+  const group: SecretGroupEntity = {
+    id: secretGroupId,
+    tenantId,
+    name: groupName,
+    description: null,
+    status: 'ACTIVE',
+    payloadVersion: 1,
+    revision: 1,
+    rowVersion: 1,
+    encryptionFormatVersion: encrypted.formatVersion,
+    payloadAlgorithm: encrypted.payloadAlgorithm,
+    wrappingProvider: encrypted.wrappingProvider,
+    wrappingKeyId: encrypted.wrappingKeyId,
+    kekVersion: encrypted.kekVersion,
+    wrappedDek: encrypted.wrappedDek,
+    payloadNonce: encrypted.nonce,
+    payloadCiphertext: encrypted.ciphertext,
+    payloadAuthTag: encrypted.authTag,
+    payloadHash: null,
+    syncLocation: `tenants/${tenantId}/secret-groups/${secretGroupId}`,
+    syncFileExtension: 'yaml',
+    fileName: null,
+    outputTemplateName: null,
+    skipTemplating: false,
+    gitDestinationId: null,
+    lastPublishedPath: null,
+    metadata: {},
+    tags: [],
+    createdAt: now,
+    updatedAt: now,
+    createdBy: 'decrypt-only-test',
+    updatedBy: 'decrypt-only-test',
+  };
+  return {
+    tenantDoc: toTenantConfigDocument(tenant, [keyVersion]) as unknown as Record<string, unknown>,
+    groupDoc: toSecretGroupConfigDocument(group) as unknown as Record<string, unknown>,
+  };
+}
+
 describe('Decrypt-only runtime profile (integration)', () => {
   let app: INestApplication;
   let api: () => request.Agent;
@@ -193,6 +283,65 @@ describe('Decrypt-only runtime profile (integration)', () => {
         password: Buffer.from('s3cr3t').toString('base64'),
       },
     });
+  });
+
+
+  it('renders a plaintext secret group and supports templates', async () => {
+    const { tenantDoc, groupDoc } = await buildGitDocuments('plain-tenant', 'plain-group', {
+      username: 'app',
+      password: 's3cr3t',
+    });
+
+    const plaintext = await api()
+      .post('/api/v1/render/secret-group')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ tenant: tenantDoc, secretGroup: groupDoc })
+      .expect(200);
+    expect(plaintext.headers['cache-control']).toBe('no-store');
+    expect(plaintext.body).toMatchObject({
+      tenantId: (tenantDoc.metadata as { id: string }).id,
+      secretGroupId: (groupDoc.metadata as { secretGroupId: string }).secretGroupId,
+      name: 'plain-group',
+      payloadVersion: 1,
+      revision: 1,
+      data: { username: 'app', password: 's3cr3t' },
+    });
+
+    const templated = await api()
+      .post('/api/v1/render/secret-group')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        tenant: tenantDoc,
+        secretGroup: groupDoc,
+        outputTemplate: '{"user":"{{data.username}}","pass":"{{plaintext.password}}"}',
+      })
+      .expect(200);
+    expect(templated.body).toEqual({ user: 'app', pass: 's3cr3t' });
+
+    const yaml = await api()
+      .post('/api/v1/render/secret-group')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        tenant: tenantDoc,
+        secretGroup: groupDoc,
+        outputTemplate: 'user: {{data.username}}\npassword: {{data.password}}\n',
+        format: 'yaml',
+      })
+      .expect(200);
+    expect(yaml.headers['content-type']).toContain('application/yaml');
+    expect(yaml.text).toContain('user: app');
+    expect(yaml.text).toContain('password: s3cr3t');
+
+    const otherTenantToken = await signAccessToken(tokenKeys.privateKey, {
+      subject: 'other-tenant',
+      scopes: ['secret-group:read-plaintext'],
+      tenants: ['99999999-9999-9999-9999-999999999999'],
+    });
+    await api()
+      .post('/api/v1/render/secret-group')
+      .set('Authorization', `Bearer ${otherTenantToken}`)
+      .send({ tenant: tenantDoc, secretGroup: groupDoc })
+      .expect(404);
   });
 
   it('does not expose database-backed routes', async () => {

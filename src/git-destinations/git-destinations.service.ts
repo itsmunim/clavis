@@ -9,12 +9,9 @@ import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../audit/audit.service.js';
 import type {
   AuthPrincipal,
-  GitDeletionPolicy,
   GitDestinationOutboxCountsRow,
   GitDestinationResponse,
   GitDestinationRuntimeConfig,
-  GitProviderName,
-  GitSyncMode,
 } from '../types/index.js';
 import { isForeignKeyViolation, isUniqueViolation } from '../common/database/pg-errors.js';
 import { TenantAccessService } from '../auth/tenant-access.service.js';
@@ -141,15 +138,6 @@ function validateBasePath(value: unknown): string {
   }
 }
 
-function validateMode(provider: GitProviderName, mode: GitSyncMode): void {
-  if (provider === 'GITHUB' && mode === 'MERGE_REQUEST') {
-    throw new BadRequestException('GitHub destinations do not support MERGE_REQUEST sync mode');
-  }
-  if (provider === 'GITLAB' && mode === 'PULL_REQUEST') {
-    throw new BadRequestException('GitLab destinations do not support PULL_REQUEST sync mode');
-  }
-}
-
 @Injectable()
 export class GitDestinationsService {
   constructor(
@@ -169,8 +157,6 @@ export class GitDestinationsService {
     requestId: string | null,
   ): Promise<GitDestinationResponse> {
     const provider = dto.provider;
-    const syncMode = dto.syncMode ?? 'DIRECT_COMMIT';
-    validateMode(provider, syncMode);
     const destinationId = randomUUID();
     const now = new Date();
     const credential = this.crypto.encrypt({
@@ -195,8 +181,6 @@ export class GitDestinationsService {
       credentialCiphertext: credential.ciphertext,
       credentialNonce: credential.nonce,
       credentialAuthTag: credential.authTag,
-      syncMode,
-      deletionPolicy: dto.deletionPolicy ?? 'TOMBSTONE',
       status: 'ACTIVE',
       lastErrorCode: null,
       lastCommitSha: null,
@@ -223,8 +207,6 @@ export class GitDestinationsService {
               repositoryName: entity.repositoryName,
               branch: entity.branch,
               basePath: entity.basePath,
-              syncMode,
-              deletionPolicy: entity.deletionPolicy,
             },
           },
           manager,
@@ -294,15 +276,6 @@ export class GitDestinationsService {
     if (dto.basePath !== undefined) {
       updates.basePath = validateBasePath(dto.basePath);
       changedFields.push('basePath');
-    }
-    if (dto.syncMode !== undefined) {
-      validateMode(existing.provider, dto.syncMode);
-      updates.syncMode = dto.syncMode;
-      changedFields.push('syncMode');
-    }
-    if (dto.deletionPolicy !== undefined) {
-      updates.deletionPolicy = dto.deletionPolicy;
-      changedFields.push('deletionPolicy');
     }
     if (dto.status !== undefined) {
       updates.status = dto.status;
@@ -527,17 +500,16 @@ export class GitDestinationsService {
     const tenantIds = tenants
       .filter((tenant) => this.tenantAccess.canAccess(principal, tenant.id))
       .map((tenant) => tenant.id);
-    const rows = tenantIds.length
-      ? ((await this.dataSource.query(
-          `SELECT count(*) FILTER (WHERE status = 'PENDING')::int AS pending,
-                  count(*) FILTER (WHERE status = 'PROCESSING')::int AS processing,
-                  count(*) FILTER (WHERE status = 'DEAD')::int AS dead,
-                  min(created_at) FILTER (WHERE status = 'PENDING') AS oldest_pending_at
-             FROM outbox_events
-            WHERE tenant_id = ANY($1::uuid[]) AND aggregate_type = 'secret_group'`,
-          [tenantIds],
-        )) as GitDestinationOutboxCountsRow[])
-      : [];
+    const rows = (await this.dataSource.query(
+      `SELECT count(*) FILTER (WHERE status = 'PENDING')::int AS pending,
+              count(*) FILTER (WHERE status = 'PROCESSING')::int AS processing,
+              count(*) FILTER (WHERE status = 'DEAD')::int AS dead,
+              min(created_at) FILTER (WHERE status = 'PENDING') AS oldest_pending_at
+         FROM outbox_events
+        WHERE destination_id = $1
+          AND (tenant_id = ANY($2::uuid[]) OR aggregate_type = 'git_deletion')`,
+      [id, tenantIds],
+    )) as GitDestinationOutboxCountsRow[];
     const counts =
       rows[0] ?? { pending: 0, processing: 0, dead: 0, oldest_pending_at: null };
     return {
@@ -619,8 +591,6 @@ export class GitDestinationsService {
       apiBaseUrl: destination.apiBaseUrl,
       branch: destination.branch,
       basePath: destination.basePath,
-      syncMode: destination.syncMode,
-      deletionPolicy: destination.deletionPolicy as GitDeletionPolicy,
       credential,
     };
   }

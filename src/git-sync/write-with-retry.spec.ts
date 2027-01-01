@@ -7,7 +7,11 @@ import type {
   GitSyncProvider,
 } from '../types/index.js';
 import { hashRemoteContent } from './providers/remote-file-hash.js';
-import { deleteGitFileWithRetry, writeGitFileWithRetry } from './write-with-retry.js';
+import {
+  commitChangesWithRetry,
+  deleteGitFileWithRetry,
+  writeGitFileWithRetry,
+} from './write-with-retry.js';
 
 const config = {} as GitDestinationRuntimeConfig;
 
@@ -135,5 +139,63 @@ describe('deleteGitFileWithRetry', () => {
 
     expect(reads).toBe(2);
     expect(deletes).toBe(2);
+  });
+});
+
+describe('commitChangesWithRetry', () => {
+  it('passes pre-read remote state to commitFiles without a second read', async () => {
+    let reads = 0;
+    let seen: unknown[] = [];
+    const provider = providerWith({
+      readFile: async () => {
+        reads += 1;
+        return remote('old', 'sha-old');
+      },
+      commitFiles: async (_config, changes) => {
+        seen = changes;
+        return { sha: 'sha-new' };
+      },
+    });
+
+    const result = await commitChangesWithRetry({
+      provider,
+      config,
+      changes: [{ path: 'a.yaml', content: 'new' }],
+      commitMessage: 'sync',
+      concurrency: 4,
+    });
+
+    expect(result).toBe('sha-new');
+    expect(reads).toBe(1);
+    expect((seen[0] as { existing?: GitRemoteFile }).existing?.sha).toBe('sha-old');
+  });
+
+  it('bounds concurrent remote reads by the configured concurrency', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const provider = providerWith({
+      readFile: async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return { exists: false, content: null, sha: null, hash: null };
+      },
+    });
+
+    const result = await commitChangesWithRetry({
+      provider,
+      config,
+      changes: Array.from({ length: 6 }, (_, index) => ({
+        path: `file-${index}.yaml`,
+        content: 'content',
+      })),
+      commitMessage: 'sync',
+      concurrency: 2,
+    });
+
+    expect(result).toBe('commit-1');
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(maxInFlight).toBeGreaterThan(1);
   });
 });
